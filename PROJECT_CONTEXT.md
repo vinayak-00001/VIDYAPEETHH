@@ -2,79 +2,302 @@
 
 ## 1. Overview
 
-**Vidyapeethh** is an AI-powered university exam-preparation platform combining previous-year question papers (PYQs), syllabus analysis and AI-assisted study recommendations.
+**Vidyapeethh** is an AI-powered university exam-preparation platform combining previous-year question papers (PYQs), syllabus analysis, question discovery and AI-assisted learning.
 
-The initial goal is to help MAKAUT B.Tech students prepare using historical exam papers and the official syllabus.
+The initial goal is to help MAKAUT B.Tech students prepare for examinations using historical question papers and official university syllabi.
 
-## 2. Initial audience
+The platform will initially focus exclusively on MAKAUT B.Tech students.
+
+## 2. Initial Audience
 
 - University: Maulana Abul Kalam Azad University of Technology (MAKAUT), West Bengal.
 - Course: B.Tech only.
 - Initial users: MAKAUT B.Tech students.
-- Expansion to other courses or universities is a future possibility, not part of the initial scope.
+- Expansion to other courses or universities may be considered in the future but is outside the current scope.
 
-## 3. Core product direction
+## 3. Product Scope and Release Plan
 
-### PYQ library
-- Students can find previous-year question papers.
-- Papers should be organised using relevant academic metadata such as branch, semester, subject, year and exam/session.
-- Students should be able to view the original PDF and access readable extracted questions.
+### Stage 1 — Initial Release
 
-### Syllabus management
-- The platform will use uploaded university syllabi.
-- Subjects and topics need to be organised by the relevant academic structure.
-- The data model must support subjects shared across branches and subjects offered in different semesters by different branches.
+Stage 1 will include:
 
-### Document and question analysis
-- The project owner will provide question papers and syllabi.
-- The system is intended to extract questions from scanned papers, associate questions with syllabus topics and identify similar questions across papers.
-- Extracted text and AI analysis must remain traceable to the original source document.
+**Student-facing platform**
+- Browse MAKAUT B.Tech subjects.
+- View and download original question-paper PDFs.
+- Read extracted, searchable questions.
+- Search questions and subjects.
+- Discover questions organised by syllabus topics.
+- Discover relevant questions across different branches and semesters.
+- Apply strict branch, semester and subject filters.
+- View repeated-question and topic-frequency statistics based on available historical papers.
+- Access AI-generated answers and explanations.
 
-### Exam preparation
-The intended student experience includes:
-- Viewing questions organised by subject and topic.
-- Finding frequently repeated questions and topics based on available historical papers.
-- Seeing historical marks/frequency analysis where the source data supports it.
-- Receiving study-priority recommendations.
-- Getting AI-generated answers and explanations.
+**Admin Dashboard**
+- Manage academic information such as branches, semesters, subjects and syllabi.
+- Upload original question-paper PDFs and syllabi.
+- Enter and manage examination metadata.
+- Review extracted questions.
+- Correct OCR and extraction mistakes.
+- Review syllabus-topic mappings.
+- Approve and publish content.
+- Monitor website usage and traffic through private analytics.
 
-These are product intentions; they should not be described as already implemented.
+**Access**
+- Students can browse and use the platform without creating an account.
+- Mandatory student login will not be required in Stage 1.
+- Admin access will be restricted to authorised administrators.
 
-## 4. Academic data requirements
+### Stage 2 — Future Expansion
 
-The university's academic structure is not a simple one-branch/one-semester mapping.
+The following features are deferred and must not be implemented as Stage 1 requirements:
 
-Examples of cases the system must support:
-- The same subject may be present in multiple branches.
-- A question paper may be available for CSE but not for AIML.
-- Some questions in the CSE paper may also be relevant to AIML, while other questions may differ.
-- A subject may be offered in 5th semester AIML and 7th semester CSE.
+- Optional student accounts.
+- Personal study-progress tracking.
+- Daily study activity and history.
+- Personal saved questions.
+- Personalised learning features based on an individual student's activity.
 
-Therefore:
-- A subject should have an identity independent of a single branch/semester offering.
-- Branch and semester offerings should be represented separately from the subject itself.
-- Every paper must retain its actual source branch, semester and other known metadata.
-- Cross-branch paper recommendations must be labelled as related material, not misrepresented as official papers for the student's branch.
-- Question matching should distinguish exact/near-identical matches from broader conceptual similarity.
+Stage 2 will be considered after the initial platform is launched and its usage is understood.
 
-## 5. Original PDFs and extracted questions
+## 4. Core Academic Data Requirements
 
-The intended platform should provide both:
+MAKAUT's academic structure cannot be represented as a simple one-branch/one-semester mapping.
+
+The system must support:
+
+- The same subject being offered in multiple branches.
+- The same subject being offered in different semesters by different branches.
+- Papers being available for one branch but unavailable for another.
+- Different questions from the same paper being relevant to different academic syllabi.
+- One question being relevant to multiple branch/semester syllabi.
+
+### Subject identity
+
+A subject's identity will use both:
+
+- Official MAKAUT subject code, where available.
+- Official subject name.
+
+The system must not automatically merge subjects based only on matching names.
+
+Records with uncertain or conflicting subject codes and names must be flagged for manual review.
+
+### Subject offerings
+
+A subject must be represented independently of its branch and semester offering.
+
+For example:
+
+| Subject | Branch | Semester |
+|---|---|---|
+| Machine Learning | AIML | 5 |
+| Machine Learning | CSE | 7 |
+
+These can be separate academic offerings associated with the same subject identity, provided their official subject information supports that relationship.
+
+### Question-paper identity and metadata
+
+Every question paper must retain its original academic information, including:
+
+- Original branch.
+- Original semester.
+- Subject code, where available.
+- Subject name.
+- Examination type.
+- Examination year.
+- Session, where applicable.
+- Original PDF reference.
+
+The system must support all available MAKAUT semester examination papers, not just Mid Semester and End Semester examinations.
+
+Examination type should be stored flexibly so additional official examination categories can be supported.
+
+A paper must never be misrepresented as belonging to a branch or semester other than its actual source.
+
+## 5. Cross-Branch Question Discovery
+
+Cross-branch question discovery is a core feature of Vidyapeethh.
+
+Students should not be restricted to questions from papers belonging only to their own branch or semester.
+
+### Example
+
+A 5th-semester AIML student searches for Machine Learning.
+
+The platform may show relevant questions from:
+
+- 5th-semester AIML papers.
+- 7th-semester CSE papers.
+- Other MAKAUT B.Tech offerings whose questions match the student's relevant syllabus.
+
+Questions should be organised by syllabus topics.
+
+Each question must display its original source information, such as:
+
+- 5th Semester — AIML.
+- 7th Semester — CSE.
+
+### Matching rules
+
+- Question discovery should be based on syllabus relevance, not just the original branch or semester.
+- A question may be relevant to multiple syllabi.
+- One extracted question should not be duplicated just because it maps to multiple syllabi.
+- The original paper, branch, semester and examination details must always be preserved.
+- High-confidence syllabus matches may appear automatically.
+- Uncertain matches must be flagged for manual review.
+- Exact or near-identical question matches must be distinguished from broader conceptual similarity.
+
+### Student filters
+
+Students should have two ways to discover questions:
+
+**Topic-based discovery (default)**
+
+- Search for a subject.
+- Discover questions from relevant MAKAUT offerings.
+- View questions organised by syllabus topic.
+- See the original branch and semester of each question.
+
+**Strict academic filtering**
+
+Students can restrict results using:
+
+- Branch.
+- Semester.
+- Subject.
+
+When strict filters are applied, only questions belonging to the selected academic offering should appear.
+
+## 6. Original PDFs and Extracted Questions
+
+The platform must provide both:
+
 1. The original uploaded/scanned question-paper PDF.
 2. Readable, searchable questions extracted from that PDF.
 
-The original PDF remains the source of truth. OCR and extraction can contain errors, so the system should allow extracted content to be checked and corrected. The exact OCR technology and review workflow have not yet been selected.
+The original PDF remains the source of truth.
 
-## 6. AI and analytics principles
+The system should:
 
-- Use deterministic application/database logic to calculate question counts, frequency and marks distribution from stored data.
-- Use AI for semantic question matching, syllabus-topic mapping, explanations, answer generation and study recommendations where appropriate.
-- Do not rely on an LLM to invent or estimate historical statistics.
-- Recommendations must be grounded in available papers and syllabus data.
-- Clearly label historical patterns as insights, not guaranteed predictions.
-- Preserve provenance so students or administrators can trace an extracted question or recommendation to its source.
+- Extract questions from uploaded papers.
+- Preserve the relationship between each extracted question and its source paper.
+- Support OCR and extraction correction.
+- Allow administrators to review extracted content before publication.
+- Preserve question numbering and available marks information where possible.
 
-## 7. Selected technology stack
+OCR and AI extraction can contain mistakes. Extracted content must not automatically be treated as correct without the appropriate review process.
+
+The exact OCR engine and document-processing technology have not yet been selected.
+
+## 7. Syllabus Management and Question Analysis
+
+The project owner will manage the uploaded university syllabi and question papers.
+
+The system is intended to:
+
+- Organise syllabi by their relevant branch and semester.
+- Organise subjects and their topics.
+- Extract questions from original papers.
+- Identify the subject and relevant syllabus topics for each question.
+- Map questions to one or more relevant syllabi.
+- Identify repeated and semantically similar questions.
+- Preserve the source and provenance of all extracted content.
+
+A question-to-syllabus mapping should retain enough information to identify which syllabus, branch, semester and topic it relates to.
+
+## 8. AI and Analytics Principles
+
+AI should improve question discovery and exam preparation without inventing academic information.
+
+### AI responsibilities
+
+AI may be used for:
+
+- Semantic question matching.
+- Syllabus-topic identification.
+- Cross-branch question relevance.
+- AI-generated answers and explanations.
+- Study-priority recommendations based on available academic data.
+
+### Deterministic application responsibilities
+
+Normal application and database logic must calculate:
+
+- Question counts.
+- Question frequency.
+- Repeated-question statistics.
+- Historical marks distributions.
+- Paper counts.
+- Visitor and usage analytics.
+
+An LLM must not invent or estimate historical statistics.
+
+### Reliability requirements
+
+- Recommendations must be grounded in available question papers and syllabi.
+- Uncertain AI mappings must be flagged for manual review.
+- Historical patterns must be presented as insights, not guaranteed examination predictions.
+- Extracted questions and AI-generated insights must remain traceable to their source documents.
+- The system must distinguish verified academic content from AI-generated content.
+
+## 9. Admin Dashboard
+
+A dedicated Admin Dashboard is required in Stage 1.
+
+It will allow the project owner or authorised administrators to:
+
+### Academic management
+- Manage branches and semesters.
+- Manage subjects and subject codes.
+- Manage subject offerings.
+- Upload and manage syllabi.
+
+### Question-paper management
+- Upload original PDFs.
+- Enter examination metadata.
+- Manage uploaded papers.
+- View extraction status.
+
+### Content review
+- Review extracted questions.
+- Correct extraction and OCR errors.
+- Review syllabus-topic mappings.
+- Flag uncertain mappings.
+- Approve and publish content.
+
+### Private website analytics
+
+The Admin Dashboard should provide usage analytics, including:
+
+- Total visitors.
+- Estimated unique visitors.
+- Daily, weekly and monthly traffic.
+- Most visited subjects and topics.
+- Most viewed and downloaded papers.
+- New and returning visitor trends, where measurable.
+
+Analytics must use genuine collected data. Visitor counts, visits and page views must be treated as different metrics.
+
+Privacy-conscious analytics should be used. Personal student information must not be exposed through public statistics.
+
+A public Impact Dashboard is not required in Stage 1. The project owner may decide to publish selected aggregate statistics later, once sufficient real usage data has been collected.
+
+## 10. Authentication and Access
+
+### Stage 1
+
+- Student browsing does not require login.
+- Students can access available learning content as guests.
+- Admin functionality must require authorised access.
+- Administrative permissions must be separate from ordinary student access.
+
+### Stage 2
+
+Optional student accounts and personal progress tracking are deferred.
+
+The authentication provider and exact implementation approach are not yet decided.
+
+## 11. Selected Technology Stack
 
 | Layer | Selected technology |
 |---|---|
@@ -83,50 +306,79 @@ The original PDF remains the source of truth. OCR and extraction can contain err
 | Database | PostgreSQL |
 | UI design workflow | Google Stitch |
 | Code editor | Visual Studio Code |
-| AI coding guidance | ChatGPT provides direction and implementation guidance |
+| AI coding guidance | ChatGPT |
 | Version control / collaboration | Public GitHub repository |
 
-The AI model/provider, OCR engine, file storage, authentication, hosting and deployment choices are **not yet decided**.
+The following technical choices remain undecided:
 
-## 8. Development approach
+- AI model/provider.
+- OCR engine and document-processing technology.
+- File storage solution.
+- Authentication implementation.
+- Hosting and deployment.
+- Production infrastructure.
 
-- Build only what is needed for the first useful version.
+## 12. Development Approach
+
+- Build only what is needed for Stage 1.
+- Prioritise a useful and reliable first release.
+- Finalise requirements before implementing major features.
 - Make technical decisions when enough information is available.
-- Avoid premature complexity and infrastructure.
-- Understand product requirements and architecture before implementing them.
+- Avoid premature complexity and unnecessary infrastructure.
 - Develop in small, testable steps.
 - Keep the codebase understandable and suitable for future contributors.
+- Do not implement Stage 2 features unless explicitly approved.
+- Do not silently change finalized product or architectural decisions.
 
-## 9. Repository information
+## 13. Repository Information
 
-- Project name: Vidyapeethh
-- GitHub repository: `vinayak-00001/VIDYAPEETHH`
-- Visibility: Public
-- Default branch: `main`
+- Project name: Vidyapeethh.
+- GitHub repository: `vinayak-00001/VIDYAPEETHH`.
+- Visibility: Public.
+- Default branch: `main`.
 
-## 10. Current status
+## 14. Current Project Status
 
-### Finalised
+### Finalised decisions
+
 - Project name: Vidyapeethh.
 - Initial audience: MAKAUT B.Tech students.
+- Initial release: Stage 1.
 - Product direction: PYQ library plus AI-assisted exam preparation.
-- Both original PDFs and extracted questions are intended to be available.
-- Academic data must support shared subjects and cross-branch/cross-semester offerings.
-- Related papers must retain and display their original academic metadata.
-- Selected stack: Next.js + TypeScript, Python + FastAPI, PostgreSQL.
+- Original PDFs and extracted questions will both be available.
+- Subjects will be identified using official subject code and name, with manual review for uncertain matches.
+- Subjects will be independent of branch and semester offerings.
+- Questions can be discovered across branches and semesters based on syllabus relevance.
+- Questions will be organised by syllabus topics.
+- Original question-paper branch and semester will always be preserved.
+- High-confidence cross-syllabus matches may appear automatically.
+- Uncertain matches will be flagged for manual review.
+- Strict branch, semester and subject filters will be available.
+- All available MAKAUT semester examination paper categories will be supported.
+- Question-paper uploads will be managed by the project owner or authorised administrators.
+- A dedicated Admin Dashboard is required.
+- Private website analytics will be available in the Admin Dashboard.
+- Student browsing will not require mandatory login.
+- Public Impact Dashboard is deferred.
+- Student accounts and personal progress tracking are deferred to Stage 2.
+- Selected stack: Next.js + TypeScript, Python + FastAPI and PostgreSQL.
 - Frontend design workflow: Google Stitch.
 - Coding environment: Visual Studio Code.
 - Public GitHub repository.
 
-### Not yet decided
-- Detailed MVP feature list and release boundary.
-- Exact database schema.
+### Still undecided
+
+- Exact database schema and entity relationships.
 - AI model/provider and integration design.
 - OCR/document-processing technology and workflow.
 - File storage solution.
-- Authentication and user roles.
-- Hosting, deployment and production infrastructure.
+- Authentication implementation and admin access management.
+- Hosting and deployment.
 - Detailed UI/UX and page structure.
-- Data sourcing, permissions and publication process for question papers.
+- Exact analytics implementation and privacy approach.
+- Data sourcing, permissions and publication process for question papers and syllabi.
+- Exact question-matching methodology and confidence thresholds.
 
 Do not silently convert undecided items into project requirements. Discuss and decide them when they become necessary.
+
+**This document is the source of truth for the current finalized product requirements and project context.**
