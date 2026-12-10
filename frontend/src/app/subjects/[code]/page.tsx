@@ -2,6 +2,7 @@ import { Suspense } from "react";
 import { notFound } from "next/navigation";
 import { SubjectExplorerClient } from "@/components/SubjectExplorerClient";
 import {
+  QUESTION_PAPERS,
   SUBJECTS,
   getModulesForSubject,
   getQuestionsForSubject,
@@ -41,6 +42,7 @@ async function SubjectExplorerContent({
       subject={subject}
       modules={modules}
       questions={questions}
+      papers={QUESTION_PAPERS}
     />
   );
 }

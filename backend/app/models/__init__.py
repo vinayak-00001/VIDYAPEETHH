@@ -1,0 +1,33 @@
+from app.models.academic import (
+    AdminUser,
+    AiGeneratedAnswer,
+    AnalyticsEvent,
+    AnswerVariant,
+    Branch,
+    ExtractedQuestion,
+    QuestionPaper,
+    QuestionSimilarityLink,
+    QuestionTopicMapping,
+    Semester,
+    Subject,
+    SubjectOffering,
+    SyllabusTopic,
+    SyllabusVersion,
+)
+
+__all__ = [
+    "AdminUser",
+    "AiGeneratedAnswer",
+    "AnalyticsEvent",
+    "AnswerVariant",
+    "Branch",
+    "ExtractedQuestion",
+    "QuestionPaper",
+    "QuestionSimilarityLink",
+    "QuestionTopicMapping",
+    "Semester",
+    "Subject",
+    "SubjectOffering",
+    "SyllabusTopic",
+    "SyllabusVersion",
+]

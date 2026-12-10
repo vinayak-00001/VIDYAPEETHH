@@ -1,0 +1,10 @@
+# Local uploaded PDFs (keep directory placeholder, ignore stored files)
+uploads/*
+!uploads/.gitkeep
+
+# Local virtual environments & test artifacts
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.env

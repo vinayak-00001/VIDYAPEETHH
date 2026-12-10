@@ -5,6 +5,20 @@ import type {
   SyllabusModule,
 } from "@/types/academic";
 
+export const MAKAUT_BRANCHES = [
+  "CSE",
+  "AIML",
+  "IT",
+  "ECE",
+  "IOT",
+  "CS",
+  "CSBS",
+  "DS",
+  "EE",
+  "ME",
+  "CE",
+] as const;
+
 export const SUBJECTS: Subject[] = [
   {
     code: "PEC-AI601",
@@ -1080,4 +1094,11 @@ export function getPaperById(paperId: string): QuestionPaper | undefined {
 
 export function getQuestionsForPaper(paperId: string): ExtractedQuestion[] {
   return EXTRACTED_QUESTIONS.filter((q) => q.paperId === paperId);
+}
+
+export function getPapersByIds(paperIds: string[]): QuestionPaper[] {
+  const idSet = new Set(paperIds);
+  return QUESTION_PAPERS.filter((p) => idSet.has(p.id)).sort(
+    (a, b) => b.year - a.year
+  );
 }

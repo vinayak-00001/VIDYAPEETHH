@@ -187,7 +187,7 @@ The system should:
 
 OCR and AI extraction can contain mistakes. Extracted content must not automatically be treated as correct without the appropriate review process.
 
-The exact OCR engine and document-processing technology have not yet been selected.
+The selected document-processing stack is PyMuPDF for digital PDF text extraction, OpenCV for scanned image preprocessing (grayscale conversion, noise removal, thresholding, deskewing), and Tesseract for scanned PDF OCR.
 
 ## 7. Syllabus Management and Question Analysis
 
@@ -239,6 +239,15 @@ An LLM must not invent or estimate historical statistics.
 - Historical patterns must be presented as insights, not guaranteed examination predictions.
 - Extracted questions and AI-generated insights must remain traceable to their source documents.
 - The system must distinguish verified academic content from AI-generated content.
+
+### Shared AI answer caching
+
+To operate within a ₹0 initial budget and avoid redundant AI calls, Vidyapeethh uses a centralized, persistent PostgreSQL answer cache:
+
+- Generate an answer once and reuse it whenever a student request has the same answer requirements.
+- Differentiate cached answer variants by mark allocation (e.g., 1, 2, 5, 10, 15 marks), language, syllabus version, and answer format.
+- Prevent duplicate AI generation when multiple requests arrive simultaneously for the same unanswered question.
+- Maintain separate answer statuses (`ai_generated`, `admin_reviewed`, `verified`) and never automatically classify AI-generated answers as verified.
 
 ## 9. Admin Dashboard
 
@@ -303,20 +312,30 @@ The authentication provider and exact implementation approach are not yet decide
 |---|---|
 | Frontend | Next.js + TypeScript |
 | Backend | Python + FastAPI |
-| Database | PostgreSQL |
+| Database | PostgreSQL (local PostgreSQL during development) |
+| Data validation | Pydantic |
+| PDF text extraction | PyMuPDF |
+| Scanned PDF OCR & preprocessing | Tesseract + OpenCV |
+| AI provider (initial) | Google Gemini API (free-tier model, configurable) |
+| Open-weight AI experiments | Ollama + small quantized models (local evaluation) |
+| File storage (Stage 1 initial) | Local filesystem behind a swappable storage interface |
+| Admin authentication (Stage 1) | FastAPI JWT / HTTP-only cookie session with hashed admin credentials |
 | UI design workflow | Google Stitch |
 | Code editor | Visual Studio Code |
 | AI coding guidance | ChatGPT |
 | Version control / collaboration | Public GitHub repository |
 
+### Infrastructure and Cost Policy
+
+- Initial development operates on a **₹0 budget**. Do not introduce paid infrastructure, cloud GPUs, or paid subscriptions without explicit approval.
+- Develop and test locally using local PostgreSQL, local document storage, and free-tier Gemini API quotas with persistent answer caching.
+
 The following technical choices remain undecided:
 
-- AI model/provider.
-- OCR engine and document-processing technology.
-- File storage solution.
-- Authentication implementation.
 - Hosting and deployment.
 - Production infrastructure.
+- Exact analytics implementation and privacy approach.
+- Exact question-matching confidence thresholds.
 
 ## 12. Development Approach
 
@@ -361,20 +380,17 @@ The following technical choices remain undecided:
 - Student browsing will not require mandatory login.
 - Public Impact Dashboard is deferred.
 - Student accounts and personal progress tracking are deferred to Stage 2.
-- Selected stack: Next.js + TypeScript, Python + FastAPI and PostgreSQL.
+- Selected stack: Next.js + TypeScript, Python + FastAPI, PostgreSQL, Pydantic, PyMuPDF, OpenCV, Tesseract, Google Gemini API (free tier) + local Ollama evaluation.
+- Initial budget policy: ₹0 budget (local PostgreSQL, local PDF storage behind a swappable interface, centralized PostgreSQL shared AI answer caching).
+- Stage 1 admin authentication: FastAPI JWT / HTTP-only cookie session with hashed admin credentials.
 - Frontend design workflow: Google Stitch.
 - Coding environment: Visual Studio Code.
 - Public GitHub repository.
 
 ### Still undecided
 
-- Exact database schema and entity relationships.
-- AI model/provider and integration design.
-- OCR/document-processing technology and workflow.
-- File storage solution.
-- Authentication implementation and admin access management.
 - Hosting and deployment.
-- Detailed UI/UX and page structure.
+- Production infrastructure.
 - Exact analytics implementation and privacy approach.
 - Data sourcing, permissions and publication process for question papers and syllabi.
 - Exact question-matching methodology and confidence thresholds.

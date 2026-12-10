@@ -5,12 +5,16 @@ import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import {
   BadgeCheck,
+  Calendar,
+  ChevronDown,
+  ChevronUp,
   FileText,
   Network,
   Sparkles,
 } from "lucide-react";
 import type {
   ExtractedQuestion,
+  QuestionPaper,
   Subject,
   SyllabusModule,
 } from "@/types/academic";
@@ -20,6 +24,7 @@ interface SubjectExplorerClientProps {
   subject: Subject;
   modules: SyllabusModule[];
   questions: ExtractedQuestion[];
+  papers: QuestionPaper[];
 }
 
 type ViewMode = "cross" | "strict";
@@ -28,6 +33,7 @@ export function SubjectExplorerClient({
   subject,
   modules,
   questions,
+  papers,
 }: SubjectExplorerClientProps) {
   const searchParams = useSearchParams();
   const initialMode: ViewMode =
@@ -56,6 +62,15 @@ export function SubjectExplorerClient({
   const [expandedAnswerIds, setExpandedAnswerIds] = useState<
     Record<string, boolean>
   >(() => (defaultExpandedId ? { [defaultExpandedId]: true } : {}));
+  const [expandedAppearanceIds, setExpandedAppearanceIds] = useState<
+    Record<string, boolean>
+  >({});
+
+  const papersById = useMemo(() => {
+    const map = new Map<string, QuestionPaper>();
+    papers.forEach((paper) => map.set(paper.id, paper));
+    return map;
+  }, [papers]);
 
   const strictFilteredQuestions = useMemo(() => {
     if (viewMode === "cross") return questions;
@@ -105,6 +120,13 @@ export function SubjectExplorerClient({
 
   function toggleAnswer(questionId: string) {
     setExpandedAnswerIds((prev) => ({
+      ...prev,
+      [questionId]: !prev[questionId],
+    }));
+  }
+
+  function toggleAppearances(questionId: string) {
+    setExpandedAppearanceIds((prev) => ({
       ...prev,
       [questionId]: !prev[questionId],
     }));
@@ -291,6 +313,13 @@ export function SubjectExplorerClient({
           ) : (
             displayedQuestions.map((question) => {
               const isExpanded = Boolean(expandedAnswerIds[question.id]);
+              const isAppearancesExpanded = Boolean(
+                expandedAppearanceIds[question.id]
+              );
+              const appearedPapers = question.appearedPaperIds
+                .map((id) => papersById.get(id))
+                .filter((p): p is QuestionPaper => Boolean(p))
+                .sort((a, b) => b.year - a.year);
               const paperCount = question.appearedPaperIds.length;
               const isVerified = question.verificationStatus === "verified";
 
@@ -329,11 +358,65 @@ export function SubjectExplorerClient({
                       )}
                     </div>
 
-                    <span className="text-label-md text-on-surface-variant tabular-nums">
-                      Appeared in {paperCount} stored{" "}
-                      {paperCount === 1 ? "paper" : "papers"}
-                    </span>
+                    <button
+                      type="button"
+                      aria-expanded={isAppearancesExpanded}
+                      onClick={() => toggleAppearances(question.id)}
+                      className="inline-flex items-center gap-1.5 text-label-md text-on-surface-variant hover:text-primary bg-surface-container-low/70 hover:bg-surface-container-low border border-outline-variant/80 px-2.5 py-1 rounded-lg tabular-nums transition-colors focus:outline-none focus:ring-2 focus:ring-primary focus:ring-offset-1"
+                    >
+                      <span>
+                        Appeared in {paperCount} stored{" "}
+                        {paperCount === 1 ? "paper" : "papers"}
+                      </span>
+                      {isAppearancesExpanded ? (
+                        <ChevronUp className="w-4 h-4" aria-hidden="true" />
+                      ) : (
+                        <ChevronDown className="w-4 h-4" aria-hidden="true" />
+                      )}
+                    </button>
                   </div>
+
+                  {/* Expandable Paper / Year Appearance History */}
+                  {isAppearancesExpanded && (
+                    <div className="mb-4 p-3.5 bg-surface-container-low/70 border border-outline-variant rounded-xl">
+                      <div className="flex items-center gap-1.5 text-label-sm text-on-surface-variant uppercase tracking-wider mb-2">
+                        <Calendar className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>Asked in Stored Papers (Year &amp; Offering)</span>
+                      </div>
+                      {appearedPapers.length > 0 ? (
+                        <ul className="divide-y divide-outline-variant/60">
+                          {appearedPapers.map((p) => (
+                            <li
+                              key={p.id}
+                              className="py-2 first:pt-0 last:pb-0 flex flex-wrap items-center justify-between gap-2 text-body-sm"
+                            >
+                              <div className="flex flex-wrap items-center gap-2 text-on-surface tabular-nums">
+                                <span className="px-2 py-0.5 rounded bg-primary-fixed text-on-primary-fixed-variant text-label-sm">
+                                  {p.year}
+                                </span>
+                                <span className="font-medium">{p.examType}</span>
+                                <span className="text-on-surface-variant">
+                                  · {formatOrdinalSemester(p.semester)} {p.branch} ({p.subjectCode})
+                                </span>
+                              </div>
+                              <Link
+                                href={`/papers/${p.id}`}
+                                className="text-label-md text-primary hover:underline focus:outline-none focus:ring-2 focus:ring-primary rounded px-1"
+                              >
+                                View Paper →
+                              </Link>
+                            </li>
+                          ))}
+                        </ul>
+                      ) : (
+                        <p className="text-body-sm text-on-surface-variant">
+                          {formatOrdinalSemester(question.sourceSemester)}{" "}
+                          {question.sourceBranch} · {question.sourceExamType}{" "}
+                          {question.sourceYear}
+                        </p>
+                      )}
+                    </div>
+                  )}
 
                   {/* Question Text */}
                   <p className="text-body-lg text-on-surface mb-4">

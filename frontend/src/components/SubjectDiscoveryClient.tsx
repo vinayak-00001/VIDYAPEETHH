@@ -4,7 +4,10 @@ import { useMemo, useState } from "react";
 import Link from "next/link";
 import { Search, FileText } from "lucide-react";
 import type { ExtractedQuestion, QuestionPaper, Subject } from "@/types/academic";
-import { formatOrdinalSemester } from "@/data/mockAcademicData";
+import {
+  MAKAUT_BRANCHES,
+  formatOrdinalSemester,
+} from "@/data/mockAcademicData";
 
 interface SubjectDiscoveryClientProps {
   subjects: Subject[];
@@ -28,9 +31,9 @@ export function SubjectDiscoveryClient({
   const [yearFilter, setYearFilter] = useState("");
 
   const availableBranches = useMemo(() => {
-    const set = new Set<string>();
+    const set = new Set<string>(MAKAUT_BRANCHES);
     subjects.forEach((s) => s.offerings.forEach((o) => set.add(o.branch)));
-    return Array.from(set).sort();
+    return Array.from(set);
   }, [subjects]);
 
   const availableYears = useMemo(() => {
