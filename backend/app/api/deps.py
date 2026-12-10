@@ -9,6 +9,7 @@ from app.core.config import get_settings
 from app.core.database import get_db
 from app.core.security import decode_access_token
 from app.models.academic import AdminUser
+from app.services.ai_providers import AiAnswerProvider, build_ai_provider
 from app.services.storage import LocalDiskStorage, StorageBackend
 
 bearer_scheme = HTTPBearer(auto_error=False)
@@ -18,6 +19,12 @@ def get_storage() -> StorageBackend:
     """Provide the configured storage backend (local disk for Stage 1)."""
     settings = get_settings()
     return LocalDiskStorage(settings.storage_path)
+
+
+def get_ai_provider() -> AiAnswerProvider:
+    """Provide the configured AI answer provider (Gemini free-tier or local Ollama)."""
+    settings = get_settings()
+    return build_ai_provider(settings)
 
 
 def _extract_token(
