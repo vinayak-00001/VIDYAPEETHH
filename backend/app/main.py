@@ -4,8 +4,10 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.api.routes_academic import router as academic_router
 from app.api.routes_auth import router as auth_router
 from app.api.routes_health import router as health_router
+from app.api.routes_mapping import router as mapping_router
 from app.api.routes_papers import router as papers_router
 from app.api.routes_questions import router as questions_router
+from app.api.routes_search import router as search_router
 from app.core.config import get_settings
 
 
@@ -32,6 +34,8 @@ def create_app() -> FastAPI:
     app.include_router(academic_router)
     app.include_router(papers_router)
     app.include_router(questions_router)
+    app.include_router(mapping_router)
+    app.include_router(search_router)
 
     return app
 
