@@ -1,10 +1,11 @@
 import uuid
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
 
 from app.api.deps import get_ai_provider, get_current_admin, get_optional_admin
+from app.core.config import get_settings
 from app.core.database import get_db
 from app.models.academic import (
     AdminUser,
@@ -19,6 +20,7 @@ from app.schemas.ai_answer import (
 )
 from app.services.ai_providers import AiAnswerProvider, AiProviderError
 from app.services.answer_cache import get_or_generate_cached_answer
+from app.services.rate_limiter import ai_generation_limiter, extract_client_key
 
 router = APIRouter(tags=["ai-answers"])
 
@@ -45,6 +47,7 @@ def _serialize_answer(row: AiGeneratedAnswer, cache_hit: bool = False) -> AiAnsw
 @router.post("/api/questions/{question_id}/answer", response_model=AiAnswerOut)
 def request_question_answer(
     question_id: uuid.UUID,
+    request: Request,
     payload: GenerateAnswerRequest | None = None,
     db: Session = Depends(get_db),
     provider: AiAnswerProvider = Depends(get_ai_provider),
@@ -64,6 +67,13 @@ def request_question_answer(
 
     req = payload or GenerateAnswerRequest()
     marks_target = req.marks_target or question.marks
+    settings = get_settings()
+    client_key = extract_client_key(request)
+
+    def _consume_quota_if_uncached() -> None:
+        ai_generation_limiter.check_and_consume(
+            client_key, settings.ai_rate_limit_per_minute
+        )
 
     try:
         answer_row, cache_hit = get_or_generate_cached_answer(
@@ -74,6 +84,7 @@ def request_question_answer(
             language=req.language,
             syllabus_version_id=req.syllabus_version_id,
             answer_format=req.answer_format,
+            before_generate=_consume_quota_if_uncached,
         )
     except AiProviderError as exc:
         raise HTTPException(
@@ -106,6 +117,23 @@ def list_cached_answers_for_question(
         select(AiGeneratedAnswer)
         .where(AiGeneratedAnswer.extracted_question_id == question_id)
         .order_by(AiGeneratedAnswer.marks_target, AiGeneratedAnswer.created_at)
+    ).all()
+    return [_serialize_answer(r, cache_hit=True) for r in rows]
+
+
+@router.get("/api/admin/reviews/answers", response_model=list[AiAnswerOut])
+def list_answers_for_review(
+    status_filter: str = Query(
+        default="ai_generated", pattern="^(ai_generated|admin_reviewed|verified)$"
+    ),
+    db: Session = Depends(get_db),
+    _: AdminUser = Depends(get_current_admin),
+) -> list[AiAnswerOut]:
+    """List cached AI answers by verification status for admin review."""
+    rows = db.scalars(
+        select(AiGeneratedAnswer)
+        .where(AiGeneratedAnswer.verification_status == status_filter)
+        .order_by(AiGeneratedAnswer.created_at.desc())
     ).all()
     return [_serialize_answer(r, cache_hit=True) for r in rows]
 

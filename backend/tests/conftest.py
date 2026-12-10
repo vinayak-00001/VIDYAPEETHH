@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from app.api.deps import get_storage
 from app.core.database import Base, get_db
 from app.main import app
+from app.services.rate_limiter import ai_generation_limiter
 from app.services.seed import create_admin_user, seed_academic_reference_data
 from app.services.storage import LocalDiskStorage
 
@@ -28,6 +29,7 @@ TestingSessionLocal = sessionmaker(
 
 @pytest.fixture(autouse=True)
 def reset_database():
+    ai_generation_limiter.reset()
     Base.metadata.drop_all(bind=test_engine)
     Base.metadata.create_all(bind=test_engine)
     with TestingSessionLocal() as db:

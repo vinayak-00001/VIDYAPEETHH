@@ -33,6 +33,7 @@ class Settings(BaseSettings):
     ollama_model: str = "llama3.2:3b"
     ai_timeout_seconds: float = 45.0
     ai_prompt_version: str = "v1"
+    ai_rate_limit_per_minute: int = 10
 
     @property
     def cors_origin_list(self) -> list[str]:

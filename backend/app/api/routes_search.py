@@ -1,13 +1,15 @@
 from collections import Counter
 import uuid
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
 
+from app.api.deps import get_optional_admin
 from app.api.routes_academic import _serialize_subject
 from app.core.database import get_db
 from app.models.academic import (
+    AdminUser,
     Branch,
     ExtractedQuestion,
     QuestionPaper,
@@ -27,6 +29,7 @@ from app.schemas.search import (
     SubjectExplorerResponse,
     TopicWeightageStat,
 )
+from app.services.analytics import record_analytics_event
 
 router = APIRouter(tags=["search"])
 
@@ -133,17 +136,36 @@ def _build_appeared_papers_map(
 @router.get("/api/subjects/{code}/explorer", response_model=SubjectExplorerResponse)
 def get_subject_explorer(
     code: str,
+    request: Request,
     mode: str = Query(default="cross", pattern="^(cross|strict)$"),
     branch: str | None = Query(default=None),
     semester: int | None = Query(default=None, ge=1, le=8),
     topic_id: uuid.UUID | None = Query(default=None),
     q: str | None = Query(default=None),
     db: Session = Depends(get_db),
+    current_admin: AdminUser | None = Depends(get_optional_admin),
 ) -> SubjectExplorerResponse:
     """Return subject syllabus modules and published questions in Cross-Branch or Strict mode."""
     subject = _find_subject_by_code_or_offering(db, code)
     if not subject:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Subject not found.")
+
+    if not current_admin:
+        record_analytics_event(
+            db=db,
+            request=request,
+            event_type="subject_view",
+            entity_type="subject",
+            entity_id=subject.official_code,
+        )
+        if topic_id is not None:
+            record_analytics_event(
+                db=db,
+                request=request,
+                event_type="topic_view",
+                entity_type="syllabus_topic",
+                entity_id=str(topic_id),
+            )
 
     topics = list(
         db.scalars(

@@ -2,7 +2,7 @@ from pathlib import Path
 import re
 import uuid
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile, status
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile, status
 from fastapi.responses import FileResponse
 from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
@@ -19,6 +19,7 @@ from app.models.academic import (
     SubjectOffering,
 )
 from app.schemas.paper import QuestionPaperOut
+from app.services.analytics import record_analytics_event
 from app.services.storage import StorageBackend
 
 router = APIRouter(tags=["papers"])
@@ -264,6 +265,7 @@ def list_published_papers(
 @router.get("/api/papers/{paper_id}", response_model=QuestionPaperOut)
 def get_paper_metadata(
     paper_id: uuid.UUID,
+    request: Request,
     db: Session = Depends(get_db),
     current_admin: AdminUser | None = Depends(get_optional_admin),
 ) -> QuestionPaperOut:
@@ -277,12 +279,21 @@ def get_paper_metadata(
     )
     if not paper or (not paper.is_published and not current_admin):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Paper not found.")
+    if not current_admin:
+        record_analytics_event(
+            db=db,
+            request=request,
+            event_type="paper_view",
+            entity_type="question_paper",
+            entity_id=str(paper.id),
+        )
     return _serialize_paper(paper)
 
 
 @router.get("/api/papers/{paper_id}/pdf")
 def download_original_paper_pdf(
     paper_id: uuid.UUID,
+    request: Request,
     download: bool = Query(default=False),
     db: Session = Depends(get_db),
     storage: StorageBackend = Depends(get_storage),
@@ -299,6 +310,15 @@ def download_original_paper_pdf(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Stored PDF file is missing.",
         ) from exc
+
+    if not current_admin and download:
+        record_analytics_event(
+            db=db,
+            request=request,
+            event_type="paper_download",
+            entity_type="question_paper",
+            entity_id=str(paper.id),
+        )
 
     disposition = "attachment" if download else "inline"
     return FileResponse(

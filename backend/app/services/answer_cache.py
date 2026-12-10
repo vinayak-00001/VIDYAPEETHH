@@ -1,3 +1,4 @@
+from collections.abc import Callable
 import hashlib
 import threading
 import uuid
@@ -56,6 +57,7 @@ def get_or_generate_cached_answer(
     language: str = "en",
     syllabus_version_id: uuid.UUID | None = None,
     answer_format: str = "exam_structured",
+    before_generate: Callable[[], None] | None = None,
 ) -> tuple[AiGeneratedAnswer, bool]:
     """Return existing cached answer or generate once under a per-key lock and persist."""
     settings = get_settings()
@@ -104,6 +106,9 @@ def get_or_generate_cached_answer(
         topic_titles = [
             m.topic.title for m in full_q.topic_mappings if not m.needs_review
         ]
+
+        if before_generate is not None:
+            before_generate()
 
         generated = provider.generate_answer(
             question_text=full_q.question_text,
