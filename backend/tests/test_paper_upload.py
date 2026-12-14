@@ -124,3 +124,54 @@ def test_upload_publish_duplicate_and_download_flow(
     assert pdf_resp.status_code == 200
     assert pdf_resp.headers["content-type"] == "application/pdf"
     assert pdf_resp.content == SAMPLE_PDF_BYTES
+
+
+def test_create_subject_deduplicates_offerings_and_matches_compact_code(
+    client: TestClient, admin_headers: dict[str, str]
+) -> None:
+    """Duplicate (branch, semester) offerings don't trigger 500 and spaced codes match canonical papers."""
+    subj_resp = client.post(
+        "/api/admin/subjects",
+        headers=admin_headers,
+        json={
+            "official_code": "PCCAIML 502",
+            "official_name": "Machine Learning",
+            "offerings": [
+                {"branch_code": "AIML", "semester_number": 5},
+                {"branch_code": "AIML", "semester_number": 5},
+                {"branch_code": "CSE", "semester_number": 5, "offering_code": "PCC-CS505"},
+            ],
+        },
+    )
+    assert subj_resp.status_code == 201
+    subj_body = subj_resp.json()
+    assert len(subj_body["offerings"]) == 2
+
+    upload = client.post(
+        "/api/admin/papers/upload",
+        headers=admin_headers,
+        files={"file": ("ml_compact.pdf", SAMPLE_PDF_BYTES, "application/pdf")},
+        data={
+            "branch_code": "AIML",
+            "semester_number": "5",
+            "subject_code": "PCCAIML502",
+            "subject_name": "Machine Learning",
+            "exam_type": "End Sem",
+            "exam_year": "2026",
+        },
+    )
+    assert upload.status_code == 201
+    paper = upload.json()
+    assert paper["subject_id"] == subj_body["id"]
+
+    pub = client.patch(
+        f"/api/admin/papers/{paper['id']}/publish?is_published=true",
+        headers=admin_headers,
+    )
+    assert pub.status_code == 200
+
+    client.cookies.clear()
+    filtered = client.get("/api/papers?subject_code=PCCAIML%20502")
+    assert filtered.status_code == 200
+    assert len(filtered.json()) == 1
+    assert filtered.json()[0]["id"] == paper["id"]

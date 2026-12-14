@@ -13,7 +13,10 @@ from sqlalchemy import (
     UniqueConstraint,
     Uuid,
 )
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
+
+JSON_VARIANT = JSON().with_variant(JSONB(), "postgresql")
 
 from app.core.database import Base
 
@@ -182,9 +185,13 @@ class ExtractedQuestion(Base):
         ForeignKey("question_papers.id", ondelete="CASCADE"), nullable=False, index=True
     )
     page_number: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    exam_group: Mapped[str | None] = mapped_column(String(16), nullable=True)
     question_number: Mapped[str] = mapped_column(String(32), nullable=False)
     marks: Mapped[int] = mapped_column(Integer, nullable=False)
     question_text: Mapped[str] = mapped_column(Text, nullable=False)
+    raw_extracted_text: Mapped[str | None] = mapped_column(Text, nullable=True)
+    extraction_method: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    validation_warnings: Mapped[list[str] | None] = mapped_column(JSON_VARIANT, nullable=True)
     ocr_confidence: Mapped[float | None] = mapped_column(Float, nullable=True)
     review_status: Mapped[str] = mapped_column(String(32), default="needs_review", nullable=False)
     is_published: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
@@ -298,6 +305,25 @@ class AnswerVariant(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
 
     answer: Mapped["AiGeneratedAnswer"] = relationship(back_populates="variants")
+
+
+class DocumentPageExtraction(Base):
+    """Cached per-page classification and extraction result keyed by source document SHA-256."""
+
+    __tablename__ = "document_page_extractions"
+    __table_args__ = (
+        UniqueConstraint("sha256_checksum", "page_number", name="uq_doc_page_cache"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    sha256_checksum: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    page_number: Mapped[int] = mapped_column(Integer, nullable=False)
+    page_classification: Mapped[str] = mapped_column(String(16), nullable=False)
+    extraction_method: Mapped[str] = mapped_column(String(32), nullable=False)
+    raw_text: Mapped[str] = mapped_column(Text, nullable=False)
+    structured_json: Mapped[dict | None] = mapped_column(JSON_VARIANT, nullable=True)
+    ocr_confidence: Mapped[float | None] = mapped_column(Float, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
 
 
 class AnalyticsEvent(Base):

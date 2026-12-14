@@ -29,9 +29,13 @@ class ExtractedQuestionOut(BaseModel):
     id: uuid.UUID
     question_paper_id: uuid.UUID
     page_number: int
+    exam_group: str | None = None
     question_number: str
     marks: int
     question_text: str
+    raw_extracted_text: str | None = None
+    extraction_method: str | None = None
+    validation_warnings: list[str] | None = None
     ocr_confidence: float | None
     review_status: str
     is_published: bool
@@ -45,6 +49,8 @@ class ExtractionRunResponse(BaseModel):
     paper_id: uuid.UUID
     page_count: int
     ocr_pages: int
+    cached_pages: int = 0
+    document_classification: str = "digital"
     extracted_count: int
     extraction_status: str
     questions: list[ExtractedQuestionOut]
@@ -52,9 +58,11 @@ class ExtractionRunResponse(BaseModel):
 
 class ExtractedQuestionUpdate(BaseModel):
     page_number: int | None = Field(default=None, ge=1)
+    exam_group: str | None = Field(default=None, max_length=16)
     question_number: str | None = Field(default=None, min_length=1, max_length=32)
     marks: int | None = Field(default=None, ge=1, le=100)
     question_text: str | None = Field(default=None, min_length=3)
+    validation_warnings: list[str] | None = None
     review_status: str | None = Field(
         default=None, pattern="^(needs_review|admin_reviewed|verified)$"
     )

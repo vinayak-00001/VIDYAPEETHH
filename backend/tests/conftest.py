@@ -7,11 +7,17 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.api.deps import get_storage
+from app.core.config import get_settings
 from app.core.database import Base, get_db
 from app.main import app
 from app.services.rate_limiter import ai_generation_limiter
 from app.services.seed import create_admin_user, seed_academic_reference_data
 from app.services.storage import LocalDiskStorage
+
+# Isolate test suite from developer .env external API keys so pytest runs offline deterministically
+os.environ["VISION_AI_PROVIDER"] = "none"
+os.environ["GEMINI_API_KEY"] = ""
+get_settings.cache_clear()
 
 TEST_DATABASE_URL = os.getenv(
     "TEST_DATABASE_URL",

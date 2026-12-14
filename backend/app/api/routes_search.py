@@ -6,7 +6,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
 
 from app.api.deps import get_optional_admin
-from app.api.routes_academic import _serialize_subject
+from app.api.routes_academic import _published_paper_counts, _serialize_subject
 from app.core.database import get_db
 from app.models.academic import (
     AdminUser,
@@ -286,8 +286,9 @@ def get_subject_explorer(
             )
         )
 
+    counts = _published_paper_counts(db)
     return SubjectExplorerResponse(
-        subject=_serialize_subject(subject),
+        subject=_serialize_subject(subject, counts.get(subject.id, 0)),
         mode=mode,
         modules=modules_out,
         questions=questions_out,

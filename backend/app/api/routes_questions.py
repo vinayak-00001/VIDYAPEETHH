@@ -6,15 +6,25 @@ from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_admin, get_optional_admin, get_storage
 from app.core.database import get_db
-from app.models.academic import AdminUser, ExtractedQuestion, QuestionPaper
+from app.models.academic import (
+    AdminUser,
+    DocumentPageExtraction,
+    ExtractedQuestion,
+    QuestionPaper,
+)
 from app.schemas.paper import (
     ExtractedQuestionOut,
     ExtractedQuestionUpdate,
     ExtractionRunResponse,
 )
-from app.services.pdf_extractor import OcrUnavailableError, extract_pdf_pages
+from app.services.pdf_extractor import (
+    ExtractedPageText,
+    OcrUnavailableError,
+    extract_pdf_pages,
+)
 from app.services.question_parser import parse_questions_from_pages
 from app.services.storage import StorageBackend
+from app.services.vision_extractor import get_vision_extractor
 
 router = APIRouter(tags=["questions"])
 
@@ -29,11 +39,19 @@ def extract_paper_questions(
         default=False,
         description="If true, replace unverified draft questions with a fresh extraction.",
     ),
+    reprocess_pages: list[int] | None = Query(
+        default=None,
+        description="Optional 1-indexed page numbers to bypass page cache and re-run extraction on.",
+    ),
+    clear_cache: bool = Query(
+        default=False,
+        description="If true, clear cached page extraction results for this PDF before running.",
+    ),
     db: Session = Depends(get_db),
     storage: StorageBackend = Depends(get_storage),
     _: AdminUser = Depends(get_current_admin),
 ) -> ExtractionRunResponse:
-    """Run PyMuPDF text extraction (with OpenCV + Tesseract OCR fallback) and normalize questions."""
+    """Classify pages, run cached PyMuPDF/Vision/OCR extraction, normalize, and validate."""
     paper = db.scalar(select(QuestionPaper).where(QuestionPaper.id == paper_id))
     if not paper:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Paper not found.")
@@ -75,8 +93,52 @@ def extract_paper_questions(
     paper.extraction_status = "extracting"
     db.commit()
 
+    if clear_cache:
+        db.execute(
+            delete(DocumentPageExtraction).where(
+                DocumentPageExtraction.sha256_checksum == paper.sha256_checksum
+            )
+        )
+        db.commit()
+
+    cached_rows = list(
+        db.scalars(
+            select(DocumentPageExtraction).where(
+                DocumentPageExtraction.sha256_checksum == paper.sha256_checksum
+            )
+        ).all()
+    )
+    reprocess_set = set(reprocess_pages or [])
+    cached_by_page = {
+        row.page_number: ExtractedPageText(
+            page_number=row.page_number,
+            raw_text=row.raw_text,
+            used_ocr=row.extraction_method != "pymupdf",
+            ocr_confidence=row.ocr_confidence,
+            page_classification=row.page_classification,
+            extraction_method=row.extraction_method,
+            structured_data=row.structured_json,
+        )
+        for row in cached_rows
+    }
+    cache_hits = sum(
+        1
+        for page_num in cached_by_page
+        if page_num not in reprocess_set
+    )
+
     try:
-        extraction = extract_pdf_pages(pdf_path)
+        vision_provider = get_vision_extractor()
+    except Exception:
+        vision_provider = None
+
+    try:
+        extraction = extract_pdf_pages(
+            pdf_path,
+            vision_provider=vision_provider,
+            cached_pages=cached_by_page,
+            reprocess_pages=reprocess_set,
+        )
     except OcrUnavailableError as exc:
         paper.extraction_status = "failed"
         db.commit()
@@ -92,6 +154,29 @@ def extract_paper_questions(
             detail=f"Failed to extract PDF: {exc}",
         ) from exc
 
+    # Persist/update per-page extraction cache so unchanged pages avoid redundant OCR/Vision calls
+    existing_cache_map = {row.page_number: row for row in cached_rows}
+    for page_item in extraction.pages:
+        existing_entry = existing_cache_map.get(page_item.page_number)
+        if existing_entry is None:
+            db.add(
+                DocumentPageExtraction(
+                    sha256_checksum=paper.sha256_checksum,
+                    page_number=page_item.page_number,
+                    page_classification=page_item.page_classification,
+                    extraction_method=page_item.extraction_method,
+                    raw_text=page_item.raw_text,
+                    structured_json=page_item.structured_data,
+                    ocr_confidence=page_item.ocr_confidence,
+                )
+            )
+        elif page_item.page_number in reprocess_set:
+            existing_entry.page_classification = page_item.page_classification
+            existing_entry.extraction_method = page_item.extraction_method
+            existing_entry.raw_text = page_item.raw_text
+            existing_entry.structured_json = page_item.structured_data
+            existing_entry.ocr_confidence = page_item.ocr_confidence
+
     parsed = parse_questions_from_pages(extraction.pages)
 
     created_rows: list[ExtractedQuestion] = []
@@ -99,9 +184,13 @@ def extract_paper_questions(
         row = ExtractedQuestion(
             question_paper_id=paper.id,
             page_number=item.page_number,
+            exam_group=item.exam_group,
             question_number=item.question_number,
             marks=item.marks,
             question_text=item.question_text,
+            raw_extracted_text=item.question_text,
+            extraction_method=item.extraction_method,
+            validation_warnings=list(item.validation_warnings),
             ocr_confidence=item.ocr_confidence,
             review_status="needs_review",
             is_published=False,
@@ -121,6 +210,8 @@ def extract_paper_questions(
         paper_id=paper.id,
         page_count=extraction.page_count,
         ocr_pages=ocr_pages,
+        cached_pages=min(cache_hits, extraction.page_count),
+        document_classification=extraction.document_classification,
         extracted_count=len(created_rows),
         extraction_status=paper.extraction_status,
         questions=[ExtractedQuestionOut.model_validate(r) for r in created_rows],
@@ -169,12 +260,16 @@ def update_extracted_question(
 
     if payload.page_number is not None:
         question.page_number = payload.page_number
+    if payload.exam_group is not None:
+        question.exam_group = payload.exam_group.strip().upper() or None
     if payload.question_number is not None:
         question.question_number = payload.question_number.strip()
     if payload.marks is not None:
         question.marks = payload.marks
     if payload.question_text is not None:
         question.question_text = payload.question_text.strip()
+    if payload.validation_warnings is not None:
+        question.validation_warnings = payload.validation_warnings
     if payload.review_status is not None:
         question.review_status = payload.review_status
     if payload.is_published is not None:

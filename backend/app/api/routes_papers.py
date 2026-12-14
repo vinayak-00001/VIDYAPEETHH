@@ -4,7 +4,7 @@ import uuid
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile, status
 from fastapi.responses import FileResponse
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session, selectinload
 
 from app.api.deps import get_current_admin, get_optional_admin, get_storage
@@ -138,13 +138,17 @@ async def upload_question_paper(
         )
 
     normalized_subject_code = subject_code.strip().upper()
+    compact_subject_code = re.sub(r"\s+", "", normalized_subject_code)
     matched_subject = db.scalar(
-        select(Subject).where(Subject.official_code == normalized_subject_code)
+        select(Subject).where(
+            func.replace(func.upper(Subject.official_code), " ", "") == compact_subject_code
+        )
     )
     if not matched_subject:
         offering = db.scalar(
             select(SubjectOffering).where(
-                SubjectOffering.offering_code == normalized_subject_code
+                func.replace(func.upper(SubjectOffering.offering_code), " ", "")
+                == compact_subject_code
             )
         )
         if offering:
@@ -252,7 +256,10 @@ def list_published_papers(
     if semester is not None:
         stmt = stmt.join(QuestionPaper.semester).where(Semester.number == semester)
     if subject_code:
-        stmt = stmt.where(QuestionPaper.subject_code == subject_code.strip().upper())
+        compact_filter = re.sub(r"\s+", "", subject_code.strip().upper())
+        stmt = stmt.where(
+            func.replace(func.upper(QuestionPaper.subject_code), " ", "") == compact_filter
+        )
     if exam_type:
         stmt = stmt.where(QuestionPaper.exam_type == exam_type.strip())
     if exam_year is not None:

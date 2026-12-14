@@ -170,6 +170,47 @@ def delete_topic_mapping(
     db.commit()
 
 
+@router.get("/reviews/similarity")
+def list_unconfirmed_similarity_links(
+    db: Session = Depends(get_db),
+    _: AdminUser = Depends(get_current_admin),
+) -> list[dict]:
+    """List unconfirmed question similarity links for admin review."""
+    links = db.scalars(
+        select(QuestionSimilarityLink).where(
+            QuestionSimilarityLink.is_confirmed.is_(False)
+        )
+    ).all()
+    if not links:
+        return []
+
+    q_ids = {l.source_question_id for l in links} | {l.target_question_id for l in links}
+    questions = db.scalars(
+        select(ExtractedQuestion).where(ExtractedQuestion.id.in_(q_ids))
+    ).all()
+    q_map = {q.id: q for q in questions}
+
+    return [
+        {
+            "id": str(link.id),
+            "similarity_type": link.similarity_type,
+            "confidence_score": link.confidence_score,
+            "is_confirmed": link.is_confirmed,
+            "source_question": (
+                q_map[link.source_question_id].question_text
+                if link.source_question_id in q_map
+                else ""
+            ),
+            "target_question": (
+                q_map[link.target_question_id].question_text
+                if link.target_question_id in q_map
+                else ""
+            ),
+        }
+        for link in links
+    ]
+
+
 @router.patch("/similarity/{link_id}")
 def confirm_similarity_link(
     link_id: uuid.UUID,

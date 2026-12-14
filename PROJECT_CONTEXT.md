@@ -394,6 +394,7 @@ The following technical choices remain undecided:
 - Exact analytics implementation and privacy approach.
 - Data sourcing, permissions and publication process for question papers and syllabi.
 - Exact question-matching methodology and confidence thresholds.
+- Exact Vision AI provider/model for hybrid document extraction (see [DOCUMENT_PROCESSING_CONTEXT.md](file:///Users/vinayakchaubey01/vidyapith%20/DOCUMENT_PROCESSING_CONTEXT.md)).
 
 Do not silently convert undecided items into project requirements. Discuss and decide them when they become necessary.
 
