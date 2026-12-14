@@ -1,15 +1,5 @@
 import { Suspense } from "react";
-import { notFound } from "next/navigation";
 import { PaperViewerClient } from "@/components/PaperViewerClient";
-import {
-  QUESTION_PAPERS,
-  getPaperById,
-  getQuestionsForPaper,
-} from "@/data/mockAcademicData";
-
-export function generateStaticParams() {
-  return QUESTION_PAPERS.map((paper) => ({ id: paper.id }));
-}
 
 async function PaperDetailContent({
   params,
@@ -17,15 +7,7 @@ async function PaperDetailContent({
   params: Promise<{ id: string }>;
 }) {
   const { id } = await params;
-  const paper = getPaperById(id);
-
-  if (!paper) {
-    notFound();
-  }
-
-  const questions = getQuestionsForPaper(paper.id);
-
-  return <PaperViewerClient paper={paper} questions={questions} />;
+  return <PaperViewerClient paperId={decodeURIComponent(id)} />;
 }
 
 function PaperDetailSkeleton() {

@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import {
@@ -9,31 +9,29 @@ import {
   ChevronDown,
   ChevronUp,
   FileText,
+  Loader2,
   Network,
   Sparkles,
 } from "lucide-react";
-import type {
-  ExtractedQuestion,
-  QuestionPaper,
-  Subject,
-  SyllabusModule,
-} from "@/types/academic";
-import { formatOrdinalSemester } from "@/data/mockAcademicData";
+import { formatOrdinalSemester } from "@/lib/format";
+import {
+  ApiRequestError,
+  apiFetch,
+  type ApiAiAnswer,
+  type ApiExplorerModule,
+  type ApiExplorerQuestion,
+  type ApiExplorerResponse,
+  type ApiSubject,
+} from "@/lib/api";
 
 interface SubjectExplorerClientProps {
-  subject: Subject;
-  modules: SyllabusModule[];
-  questions: ExtractedQuestion[];
-  papers: QuestionPaper[];
+  subjectCode: string;
 }
 
 type ViewMode = "cross" | "strict";
 
 export function SubjectExplorerClient({
-  subject,
-  modules,
-  questions,
-  papers,
+  subjectCode,
 }: SubjectExplorerClientProps) {
   const searchParams = useSearchParams();
   const initialMode: ViewMode =
@@ -41,88 +39,134 @@ export function SubjectExplorerClient({
   const initialBranch = searchParams.get("branch") ?? "";
   const initialSemester = searchParams.get("semester") ?? "";
 
+  const [loading, setLoading] = useState(true);
+  const [apiError, setApiError] = useState<string | null>(null);
+  const [notFoundError, setNotFoundError] = useState(false);
+
+  const [subject, setSubject] = useState<ApiSubject | null>(null);
+  const [modules, setModules] = useState<ApiExplorerModule[]>([]);
+  const [questions, setQuestions] = useState<ApiExplorerQuestion[]>([]);
+
   const [viewMode, setViewMode] = useState<ViewMode>(initialMode);
-  const [strictBranch, setStrictBranch] = useState<string>(
-    initialBranch || subject.offerings[0]?.branch || ""
-  );
-  const [strictSemester, setStrictSemester] = useState<string>(
-    initialSemester ||
-      (subject.offerings[0] ? String(subject.offerings[0].semester) : "")
-  );
+  const [strictBranch, setStrictBranch] = useState<string>(initialBranch);
+  const [strictSemester, setStrictSemester] = useState<string>(initialSemester);
+  const [selectedModuleId, setSelectedModuleId] = useState<string>("all");
 
-  const [selectedModuleId, setSelectedModuleId] = useState<string>(
-    modules[0]?.id ?? "all"
-  );
-
-  // Expand the first question card that has an AI answer by default, matching the Stitch design
-  const defaultExpandedId = useMemo(
-    () => questions.find((q) => Boolean(q.aiAnswer))?.id ?? null,
-    [questions]
-  );
   const [expandedAnswerIds, setExpandedAnswerIds] = useState<
     Record<string, boolean>
-  >(() => (defaultExpandedId ? { [defaultExpandedId]: true } : {}));
+  >({});
   const [expandedAppearanceIds, setExpandedAppearanceIds] = useState<
     Record<string, boolean>
   >({});
 
-  const papersById = useMemo(() => {
-    const map = new Map<string, QuestionPaper>();
-    papers.forEach((paper) => map.set(paper.id, paper));
-    return map;
-  }, [papers]);
+  const [liveAnswersByQ, setLiveAnswersByQ] = useState<
+    Record<string, ApiAiAnswer>
+  >({});
+  const [loadingAnswerIds, setLoadingAnswerIds] = useState<
+    Record<string, boolean>
+  >({});
+  const [answerErrors, setAnswerErrors] = useState<Record<string, string>>({});
 
-  const strictFilteredQuestions = useMemo(() => {
-    if (viewMode === "cross") return questions;
-    return questions.filter((q) => {
-      const branchOk = !strictBranch || q.sourceBranch === strictBranch;
-      const semOk =
-        !strictSemester || q.sourceSemester === Number(strictSemester);
-      return branchOk && semOk;
-    });
-  }, [questions, viewMode, strictBranch, strictSemester]);
+  useEffect(() => {
+    let active = true;
+    async function loadExplorer() {
+      setLoading(true);
+      setApiError(null);
+      try {
+        const params = new URLSearchParams({ mode: viewMode });
+        if (viewMode === "strict") {
+          if (strictBranch) params.set("branch", strictBranch);
+          if (strictSemester) params.set("semester", strictSemester);
+        }
+        const data = await apiFetch<ApiExplorerResponse>(
+          `/api/subjects/${encodeURIComponent(subjectCode)}/explorer?${params.toString()}`
+        );
+        if (!active) return;
 
-  const moduleQuestionCounts = useMemo(() => {
-    const counts: Record<string, number> = {};
-    modules.forEach((m) => {
-      counts[m.id] = 0;
-    });
-    strictFilteredQuestions.forEach((q) => {
-      counts[q.moduleId] = (counts[q.moduleId] ?? 0) + 1;
-    });
-    return counts;
-  }, [modules, strictFilteredQuestions]);
+        setSubject(data.subject);
+        setModules(data.modules);
+        setQuestions(data.questions);
+        setNotFoundError(false);
+      } catch (err) {
+        if (!active) return;
+        if (err instanceof ApiRequestError && err.status === 404) {
+          setNotFoundError(true);
+        } else {
+          setApiError(
+            err instanceof Error
+              ? err.message
+              : "Unable to load subject questions."
+          );
+        }
+      } finally {
+        if (active) setLoading(false);
+      }
+    }
+    void loadExplorer();
+    return () => {
+      active = false;
+    };
+  }, [subjectCode, viewMode, strictBranch, strictSemester]);
 
   const displayedQuestions = useMemo(() => {
-    if (selectedModuleId === "all") return strictFilteredQuestions;
-    return strictFilteredQuestions.filter(
-      (q) => q.moduleId === selectedModuleId
-    );
-  }, [strictFilteredQuestions, selectedModuleId]);
+    if (selectedModuleId === "all") return questions;
+    return questions.filter((q) => q.topic_ids.includes(selectedModuleId));
+  }, [questions, selectedModuleId]);
 
   const offeringSummary = useMemo(() => {
+    if (!subject || subject.offerings.length === 0) return "MAKAUT B.Tech";
     return subject.offerings
-      .map((o) => `${o.branch} ${formatOrdinalSemester(o.semester)}`)
+      .map((o) => `${o.branch_code} ${formatOrdinalSemester(o.semester_number)}`)
       .join(" · ");
-  }, [subject.offerings]);
+  }, [subject]);
 
   const availableBranches = useMemo(() => {
-    const set = new Set<string>();
-    subject.offerings.forEach((o) => set.add(o.branch));
-    return Array.from(set);
-  }, [subject.offerings]);
+    if (!subject) return [];
+    return Array.from(new Set(subject.offerings.map((o) => o.branch_code)));
+  }, [subject]);
 
   const availableSemesters = useMemo(() => {
-    const set = new Set<number>();
-    subject.offerings.forEach((o) => set.add(o.semester));
-    return Array.from(set).sort((a, b) => a - b);
-  }, [subject.offerings]);
+    if (!subject) return [];
+    return Array.from(
+      new Set(subject.offerings.map((o) => o.semester_number))
+    ).sort((a, b) => a - b);
+  }, [subject]);
 
-  function toggleAnswer(questionId: string) {
-    setExpandedAnswerIds((prev) => ({
-      ...prev,
-      [questionId]: !prev[questionId],
-    }));
+  async function toggleAnswer(question: ApiExplorerQuestion) {
+    const currentlyExpanded = Boolean(expandedAnswerIds[question.id]);
+    if (currentlyExpanded) {
+      setExpandedAnswerIds((prev) => ({ ...prev, [question.id]: false }));
+      return;
+    }
+
+    setExpandedAnswerIds((prev) => ({ ...prev, [question.id]: true }));
+    if (liveAnswersByQ[question.id]) return;
+
+    setLoadingAnswerIds((prev) => ({ ...prev, [question.id]: true }));
+    setAnswerErrors((prev) => {
+      const next = { ...prev };
+      delete next[question.id];
+      return next;
+    });
+
+    try {
+      const answer = await apiFetch<ApiAiAnswer>(
+        `/api/questions/${question.id}/answer`,
+        {
+          method: "POST",
+          body: JSON.stringify({ marks_target: question.marks }),
+        }
+      );
+      setLiveAnswersByQ((prev) => ({ ...prev, [question.id]: answer }));
+    } catch (err) {
+      const message =
+        err instanceof Error
+          ? err.message
+          : "Unable to load AI answer right now.";
+      setAnswerErrors((prev) => ({ ...prev, [question.id]: message }));
+    } finally {
+      setLoadingAnswerIds((prev) => ({ ...prev, [question.id]: false }));
+    }
   }
 
   function toggleAppearances(questionId: string) {
@@ -132,6 +176,61 @@ export function SubjectExplorerClient({
     }));
   }
 
+  if (loading && !subject) {
+    return (
+      <main className="flex-1 w-full max-w-7xl mx-auto px-4 sm:px-6 py-8">
+        <div className="pb-6 border-b border-outline-variant space-y-2">
+          <div className="h-5 w-48 bg-surface-container-low rounded-lg animate-pulse" />
+          <div className="h-8 w-80 bg-surface-container-low rounded-lg animate-pulse" />
+        </div>
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 mt-6">
+          <div className="lg:col-span-3 h-64 bg-surface-container-lowest border border-outline-variant rounded-xl animate-pulse" />
+          <div className="lg:col-span-9 space-y-4">
+            <div className="h-48 bg-surface-container-lowest border border-outline-variant rounded-xl animate-pulse" />
+          </div>
+        </div>
+      </main>
+    );
+  }
+
+  if (apiError) {
+    return (
+      <main className="flex-1 w-full max-w-[1200px] mx-auto px-4 sm:px-6 py-16 flex items-center justify-center">
+        <div className="bg-surface-container-lowest border border-outline-variant rounded-xl p-8 max-w-md w-full text-center space-y-3">
+          <h1 className="text-headline-md text-on-surface">
+            Unable to load subject
+          </h1>
+          <p className="text-body-md text-on-surface-variant">{apiError}</p>
+          <Link
+            href="/"
+            className="inline-flex items-center justify-center px-4 py-2 rounded-xl bg-primary-container text-on-primary text-label-lg hover:bg-primary transition-colors"
+          >
+            Back to Subjects
+          </Link>
+        </div>
+      </main>
+    );
+  }
+
+  if (notFoundError || !subject) {
+    return (
+      <main className="flex-1 w-full max-w-[1200px] mx-auto px-4 sm:px-6 py-16 flex items-center justify-center">
+        <div className="bg-surface-container-lowest border border-outline-variant rounded-xl p-8 max-w-md w-full text-center space-y-3">
+          <h1 className="text-headline-md text-on-surface">Subject not found</h1>
+          <p className="text-body-md text-on-surface-variant">
+            No subject matching code {subjectCode} was found in the database.
+          </p>
+          <Link
+            href="/"
+            className="inline-flex items-center justify-center px-4 py-2 rounded-xl bg-primary-container text-on-primary text-label-lg hover:bg-primary transition-colors"
+          >
+            Browse Subjects
+          </Link>
+        </div>
+      </main>
+    );
+  }
+
   return (
     <main className="flex-1 w-full max-w-7xl mx-auto px-4 sm:px-6 py-8">
       {/* Page Header */}
@@ -139,14 +238,14 @@ export function SubjectExplorerClient({
         <div>
           <div className="flex flex-wrap items-center gap-2 mb-1">
             <span className="text-label-sm text-on-secondary-container bg-secondary-container px-2 py-0.5 rounded-lg tabular-nums">
-              {subject.code}
+              {subject.official_code}
             </span>
             <span className="text-label-md text-on-surface-variant">
               MAKAUT B.Tech · {offeringSummary}
             </span>
           </div>
           <h1 className="text-headline-md text-on-surface">
-            {subject.code} · {subject.name}
+            {subject.official_code} · {subject.official_name}
           </h1>
         </div>
 
@@ -181,7 +280,7 @@ export function SubjectExplorerClient({
         </div>
       </div>
 
-      {/* Strict Academic Offering Selector (only shown in Strict mode) */}
+      {/* Strict Academic Offering Selector */}
       {viewMode === "strict" && (
         <div className="mt-4 p-4 bg-surface-container-lowest border border-outline-variant rounded-xl flex flex-wrap items-end gap-4">
           <div>
@@ -260,19 +359,17 @@ export function SubjectExplorerClient({
                       : "text-label-sm bg-surface-container-low text-on-surface-variant px-2 py-0.5 rounded-lg tabular-nums shrink-0"
                   }
                 >
-                  {strictFilteredQuestions.length}
+                  {questions.length}
                 </span>
               </button>
 
               {modules.map((mod) => {
-                const isActive = selectedModuleId === mod.id;
-                const count = moduleQuestionCounts[mod.id] ?? 0;
-
+                const isActive = selectedModuleId === mod.topic_id;
                 return (
                   <button
-                    key={mod.id}
+                    key={mod.topic_id}
                     type="button"
-                    onClick={() => setSelectedModuleId(mod.id)}
+                    onClick={() => setSelectedModuleId(mod.topic_id)}
                     className={
                       isActive
                         ? "w-full text-left px-3 py-2.5 rounded-lg bg-surface-container-low text-primary text-label-lg flex items-start justify-between gap-2 border border-primary/20 focus:outline-none focus:ring-2 focus:ring-primary"
@@ -287,7 +384,7 @@ export function SubjectExplorerClient({
                           : "text-label-sm bg-surface-container-low text-on-surface-variant px-2 py-0.5 rounded-lg tabular-nums shrink-0"
                       }
                     >
-                      {count}
+                      {mod.question_count}
                     </span>
                   </button>
                 );
@@ -304,11 +401,35 @@ export function SubjectExplorerClient({
           {displayedQuestions.length === 0 ? (
             <div className="bg-surface-container-lowest border border-outline-variant rounded-xl p-8 text-center">
               <p className="text-label-lg text-on-surface">
-                No extracted questions available for this filter selection
+                No published questions available for this filter selection yet
               </p>
               <p className="text-body-sm text-on-surface-variant mt-1">
-                Switch to Cross-Branch Topic View or choose another syllabus module.
+                {selectedModuleId !== "all"
+                  ? "No verified module mappings exist for this unit yet. View all subject questions or review topic mappings in Admin."
+                  : viewMode === "strict"
+                    ? "This subject may have published papers under a related branch or semester."
+                    : "Upload, extract, review, and publish question papers in the Admin Dashboard to populate this subject."}
               </p>
+              <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+                {selectedModuleId !== "all" && (
+                  <button
+                    type="button"
+                    onClick={() => setSelectedModuleId("all")}
+                    className="px-3.5 py-2 rounded-xl bg-primary text-on-primary text-label-md hover:bg-primary-container transition-colors"
+                  >
+                    Show All Subject Questions ({questions.length})
+                  </button>
+                )}
+                {viewMode === "strict" && (
+                  <button
+                    type="button"
+                    onClick={() => setViewMode("cross")}
+                    className="px-3.5 py-2 rounded-xl border border-outline-variant bg-surface-container-lowest text-primary text-label-md hover:bg-surface-container-low transition-colors"
+                  >
+                    Switch to Cross-Branch Topic View
+                  </button>
+                )}
+              </div>
             </div>
           ) : (
             displayedQuestions.map((question) => {
@@ -316,12 +437,14 @@ export function SubjectExplorerClient({
               const isAppearancesExpanded = Boolean(
                 expandedAppearanceIds[question.id]
               );
-              const appearedPapers = question.appearedPaperIds
-                .map((id) => papersById.get(id))
-                .filter((p): p is QuestionPaper => Boolean(p))
-                .sort((a, b) => b.year - a.year);
-              const paperCount = question.appearedPaperIds.length;
-              const isVerified = question.verificationStatus === "verified";
+              const paperCount = Math.max(question.appeared_papers.length, 1);
+              const isVerified =
+                question.verification_status === "verified" ||
+                question.verification_status === "admin_reviewed";
+
+              const liveAns = liveAnswersByQ[question.id];
+              const isLoadingAns = Boolean(loadingAnswerIds[question.id]);
+              const ansErr = answerErrors[question.id];
 
               return (
                 <article
@@ -332,7 +455,7 @@ export function SubjectExplorerClient({
                   <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="text-label-lg text-on-surface tabular-nums">
-                        {question.questionNumber}
+                        {question.question_number}
                       </span>
                       <span className="text-label-sm bg-surface-container-low text-on-secondary-container px-2 py-0.5 rounded-lg tabular-nums border border-outline-variant/60">
                         {question.marks}{" "}
@@ -383,24 +506,25 @@ export function SubjectExplorerClient({
                         <Calendar className="w-3.5 h-3.5" aria-hidden="true" />
                         <span>Asked in Stored Papers (Year &amp; Offering)</span>
                       </div>
-                      {appearedPapers.length > 0 ? (
+                      {question.appeared_papers.length > 0 ? (
                         <ul className="divide-y divide-outline-variant/60">
-                          {appearedPapers.map((p) => (
+                          {question.appeared_papers.map((p) => (
                             <li
-                              key={p.id}
+                              key={p.paper_id}
                               className="py-2 first:pt-0 last:pb-0 flex flex-wrap items-center justify-between gap-2 text-body-sm"
                             >
                               <div className="flex flex-wrap items-center gap-2 text-on-surface tabular-nums">
                                 <span className="px-2 py-0.5 rounded bg-primary-fixed text-on-primary-fixed-variant text-label-sm">
-                                  {p.year}
+                                  {p.exam_year}
                                 </span>
-                                <span className="font-medium">{p.examType}</span>
+                                <span className="font-medium">{p.exam_type}</span>
                                 <span className="text-on-surface-variant">
-                                  · {formatOrdinalSemester(p.semester)} {p.branch} ({p.subjectCode})
+                                  · {formatOrdinalSemester(p.semester_number)}{" "}
+                                  {p.branch_code} ({p.subject_code})
                                 </span>
                               </div>
                               <Link
-                                href={`/papers/${p.id}`}
+                                href={`/papers/${p.paper_id}`}
                                 className="text-label-md text-primary hover:underline focus:outline-none focus:ring-2 focus:ring-primary rounded px-1"
                               >
                                 View Paper →
@@ -410,9 +534,9 @@ export function SubjectExplorerClient({
                         </ul>
                       ) : (
                         <p className="text-body-sm text-on-surface-variant">
-                          {formatOrdinalSemester(question.sourceSemester)}{" "}
-                          {question.sourceBranch} · {question.sourceExamType}{" "}
-                          {question.sourceYear}
+                          {formatOrdinalSemester(question.source_semester)}{" "}
+                          {question.source_branch} · {question.source_exam_type}{" "}
+                          {question.source_year}
                         </p>
                       )}
                     </div>
@@ -420,7 +544,7 @@ export function SubjectExplorerClient({
 
                   {/* Question Text */}
                   <p className="text-body-lg text-on-surface mb-4">
-                    {question.text}
+                    {question.question_text}
                   </p>
 
                   {/* Source Provenance & Actions */}
@@ -428,35 +552,40 @@ export function SubjectExplorerClient({
                     <div className="inline-flex items-center gap-1.5 text-label-md text-on-secondary-fixed-variant bg-secondary-container/60 px-2.5 py-1 rounded-lg">
                       <FileText className="w-3.5 h-3.5" aria-hidden="true" />
                       <span>
-                        Source: {formatOrdinalSemester(question.sourceSemester)}{" "}
-                        {question.sourceBranch} · {question.sourceExamType}{" "}
-                        {question.sourceYear}
+                        Source: {formatOrdinalSemester(question.source_semester)}{" "}
+                        {question.source_branch} · {question.source_exam_type}{" "}
+                        {question.source_year}
                       </span>
                     </div>
 
                     <div className="flex flex-wrap items-center gap-2">
-                      {question.aiAnswer && (
-                        <button
-                          type="button"
-                          aria-expanded={isExpanded}
-                          onClick={() => toggleAnswer(question.id)}
-                          className={
-                            isExpanded
-                              ? "inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-primary-container text-on-primary text-label-md hover:bg-primary transition-colors duration-150 focus:outline-none focus:ring-2 focus:ring-primary focus:ring-offset-2"
-                              : "inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-surface-container-low text-primary border border-primary/20 text-label-md hover:bg-primary-fixed/50 transition-colors duration-150 focus:outline-none focus:ring-2 focus:ring-primary focus:ring-offset-2"
-                          }
-                        >
+                      <button
+                        type="button"
+                        aria-expanded={isExpanded}
+                        onClick={() => toggleAnswer(question)}
+                        className={
+                          isExpanded
+                            ? "inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-primary-container text-on-primary text-label-md hover:bg-primary transition-colors duration-150 focus:outline-none focus:ring-2 focus:ring-primary focus:ring-offset-2"
+                            : "inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-surface-container-low text-primary border border-primary/20 text-label-md hover:bg-primary-fixed/50 transition-colors duration-150 focus:outline-none focus:ring-2 focus:ring-primary focus:ring-offset-2"
+                        }
+                      >
+                        {isLoadingAns ? (
+                          <Loader2
+                            className="w-4 h-4 animate-spin"
+                            aria-hidden="true"
+                          />
+                        ) : (
                           <Sparkles className="w-4 h-4" aria-hidden="true" />
-                          <span>
-                            {isExpanded
-                              ? "Hide AI Answer & Explanation"
-                              : "View AI Answer & Explanation"}
-                          </span>
-                        </button>
-                      )}
+                        )}
+                        <span>
+                          {isExpanded
+                            ? "Hide AI Answer & Explanation"
+                            : "View AI Answer & Explanation"}
+                        </span>
+                      </button>
 
                       <Link
-                        href={`/papers/${question.paperId}`}
+                        href={`/papers/${question.paper_id}`}
                         className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-surface-container-lowest text-on-surface-variant border border-outline-variant text-label-md hover:border-outline hover:text-on-surface transition-colors duration-150 focus:outline-none focus:ring-2 focus:ring-primary focus:ring-offset-2"
                       >
                         <FileText className="w-4 h-4" aria-hidden="true" />
@@ -466,44 +595,71 @@ export function SubjectExplorerClient({
                   </div>
 
                   {/* Expanded AI Answer & Explanation Block */}
-                  {question.aiAnswer && isExpanded && (
+                  {isExpanded && (liveAns || isLoadingAns || ansErr) && (
                     <div className="mt-4 pt-4 border-t border-outline-variant bg-surface-container-low/60 rounded-xl p-5">
-                      <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
-                        <span className="inline-flex items-center gap-1.5 text-label-sm text-primary bg-primary-fixed px-2.5 py-0.5 rounded-lg">
-                          <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
-                          AI-Generated Answer &amp; Explanation
-                        </span>
-                        <span className="text-body-sm text-on-surface-variant tabular-nums">
-                          Structured for {question.aiAnswer.structuredForMarks}{" "}
-                          {question.aiAnswer.structuredForMarks === 1
-                            ? "Mark"
-                            : "Marks"}
-                        </span>
-                      </div>
+                      {isLoadingAns ? (
+                        <p className="text-body-sm text-on-surface-variant">
+                          Fetching cached answer or generating structured {question.marks}-mark response...
+                        </p>
+                      ) : ansErr ? (
+                        <p className="text-body-sm text-error">{ansErr}</p>
+                      ) : (
+                        liveAns && (
+                          <>
+                            <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span className="inline-flex items-center gap-1.5 text-label-sm text-primary bg-primary-fixed px-2.5 py-0.5 rounded-lg">
+                                  <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
+                                  {liveAns.verification_status === "verified"
+                                    ? "Verified Answer"
+                                    : liveAns.verification_status === "admin_reviewed"
+                                      ? "Admin-Reviewed AI Answer"
+                                      : "AI-Generated Answer & Explanation"}
+                                </span>
+                                <span className="text-label-sm text-on-surface-variant bg-surface-container-lowest border border-outline-variant px-2 py-0.5 rounded-lg">
+                                  {liveAns.cache_hit ? "Cached" : "Newly Generated"}
+                                </span>
+                              </div>
+                              <span className="text-body-sm text-on-surface-variant tabular-nums">
+                                Structured for {liveAns.marks_target}{" "}
+                                {liveAns.marks_target === 1 ? "Mark" : "Marks"}
+                              </span>
+                            </div>
 
-                      <div className="space-y-2.5 text-body-md text-on-surface">
-                        {question.aiAnswer.sections.map((section, idx) => (
-                          <div key={idx}>
-                            {(section.heading || section.body) && (
-                              <p>
-                                {section.heading && (
-                                  <strong className="font-semibold">
-                                    {section.heading}{" "}
-                                  </strong>
+                            <div className="space-y-2.5 text-body-md text-on-surface">
+                              <p className="font-medium">{liveAns.answer_payload.summary}</p>
+                              {liveAns.answer_payload.sections.map((section, idx) => (
+                                <div key={idx}>
+                                  {(section.heading || section.body) && (
+                                    <p>
+                                      {section.heading && (
+                                        <strong className="font-semibold">
+                                          {section.heading}{" "}
+                                        </strong>
+                                      )}
+                                      {section.body}
+                                    </p>
+                                  )}
+                                  {section.bullets && section.bullets.length > 0 && (
+                                    <ul className="list-disc pl-5 space-y-1 text-on-surface-variant mt-1.5">
+                                      {section.bullets.map((bullet, bIdx) => (
+                                        <li key={bIdx}>{bullet}</li>
+                                      ))}
+                                    </ul>
+                                  )}
+                                </div>
+                              ))}
+                              {liveAns.answer_payload.exam_tips &&
+                                liveAns.answer_payload.exam_tips.length > 0 && (
+                                  <div className="pt-2 border-t border-outline-variant/60 text-body-sm text-on-surface-variant">
+                                    <strong>Exam Tips:</strong>{" "}
+                                    {liveAns.answer_payload.exam_tips.join(" · ")}
+                                  </div>
                                 )}
-                                {section.body}
-                              </p>
-                            )}
-                            {section.bullets && section.bullets.length > 0 && (
-                              <ul className="list-disc pl-5 space-y-1 text-on-surface-variant mt-1.5">
-                                {section.bullets.map((bullet, bIdx) => (
-                                  <li key={bIdx}>{bullet}</li>
-                                ))}
-                              </ul>
-                            )}
-                          </div>
-                        ))}
-                      </div>
+                            </div>
+                          </>
+                        )
+                      )}
                     </div>
                   )}
                 </article>

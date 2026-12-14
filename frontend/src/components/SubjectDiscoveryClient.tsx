@@ -1,27 +1,27 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
-import { Search, FileText } from "lucide-react";
-import type { ExtractedQuestion, QuestionPaper, Subject } from "@/types/academic";
+import { FileText, Search } from "lucide-react";
+import { MAKAUT_BRANCHES, formatOrdinalSemester } from "@/lib/format";
 import {
-  MAKAUT_BRANCHES,
-  formatOrdinalSemester,
-} from "@/data/mockAcademicData";
-
-interface SubjectDiscoveryClientProps {
-  subjects: Subject[];
-  papers: QuestionPaper[];
-  questions: ExtractedQuestion[];
-}
+  apiFetch,
+  type ApiBranch,
+  type ApiExplorerQuestion,
+  type ApiPaper,
+  type ApiSubject,
+} from "@/lib/api";
 
 type DiscoveryMode = "topic" | "strict";
 
-export function SubjectDiscoveryClient({
-  subjects,
-  papers,
-  questions,
-}: SubjectDiscoveryClientProps) {
+export function SubjectDiscoveryClient() {
+  const [subjects, setSubjects] = useState<ApiSubject[]>([]);
+  const [papers, setPapers] = useState<ApiPaper[]>([]);
+  const [branches, setBranches] = useState<string[]>([...MAKAUT_BRANCHES]);
+  const [loading, setLoading] = useState(true);
+  const [apiError, setApiError] = useState<string | null>(null);
+  const [liveQuestionHits, setLiveQuestionHits] = useState<ApiExplorerQuestion[]>([]);
+
   const [searchQuery, setSearchQuery] = useState("");
   const [mode, setMode] = useState<DiscoveryMode>("topic");
   const [branchFilter, setBranchFilter] = useState("");
@@ -30,60 +30,140 @@ export function SubjectDiscoveryClient({
   const [examTypeFilter, setExamTypeFilter] = useState("");
   const [yearFilter, setYearFilter] = useState("");
 
+  const [reloadTick, setReloadTick] = useState(0);
+
+  useEffect(() => {
+    let active = true;
+    Promise.all([
+      apiFetch<ApiBranch[]>("/api/branches"),
+      apiFetch<ApiSubject[]>("/api/subjects"),
+      apiFetch<ApiPaper[]>("/api/papers"),
+    ])
+      .then(([apiBranches, apiSubjects, apiPapers]) => {
+        if (!active) return;
+        setBranches(apiBranches.map((b) => b.code));
+        setSubjects(apiSubjects);
+        setPapers(apiPapers);
+        setApiError(null);
+      })
+      .catch((err) => {
+        if (!active) return;
+        setApiError(
+          err instanceof Error
+            ? err.message
+            : "Unable to connect to the Vidyapeethh API server."
+        );
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [reloadTick]);
+
+  function handleRetry() {
+    setLoading(true);
+    setApiError(null);
+    setReloadTick((t) => t + 1);
+  }
+
+  useEffect(() => {
+    const trimmed = searchQuery.trim();
+    if (trimmed.length < 2) return;
+    let active = true;
+    const timer = setTimeout(async () => {
+      try {
+        const params = new URLSearchParams({ q: trimmed });
+        if (mode === "strict") {
+          if (branchFilter) params.set("branch", branchFilter);
+          if (semesterFilter) params.set("semester", semesterFilter);
+          if (subjectFilter) params.set("subject_code", subjectFilter);
+          if (examTypeFilter) params.set("exam_type", examTypeFilter);
+          if (yearFilter) params.set("exam_year", yearFilter);
+        }
+        const hits = await apiFetch<ApiExplorerQuestion[]>(
+          `/api/questions/search?${params.toString()}`
+        );
+        if (active) setLiveQuestionHits(hits.slice(0, 5));
+      } catch {
+        if (active) setLiveQuestionHits([]);
+      }
+    }, 200);
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, [
+    searchQuery,
+    mode,
+    branchFilter,
+    semesterFilter,
+    subjectFilter,
+    examTypeFilter,
+    yearFilter,
+  ]);
+
   const availableBranches = useMemo(() => {
-    const set = new Set<string>(MAKAUT_BRANCHES);
-    subjects.forEach((s) => s.offerings.forEach((o) => set.add(o.branch)));
+    const set = new Set<string>(branches);
+    subjects.forEach((s) => s.offerings.forEach((o) => set.add(o.branch_code)));
     return Array.from(set);
-  }, [subjects]);
+  }, [branches, subjects]);
 
   const availableYears = useMemo(() => {
     const set = new Set<number>();
-    papers.forEach((p) => set.add(p.year));
+    papers.forEach((p) => set.add(p.exam_year));
     return Array.from(set).sort((a, b) => b - a);
   }, [papers]);
 
   const availableExamTypes = useMemo(() => {
-    const set = new Set<string>();
-    papers.forEach((p) => set.add(p.examType));
+    const set = new Set<string>(["End Sem", "Mid Sem", "Supplementary"]);
+    papers.forEach((p) => set.add(p.exam_type));
     return Array.from(set).sort();
   }, [papers]);
 
+  const matchingQuestionHits = useMemo(() => {
+    if (searchQuery.trim().length < 2) return [];
+    return liveQuestionHits;
+  }, [searchQuery, liveQuestionHits]);
+
   const filteredSubjects = useMemo(() => {
     const query = searchQuery.trim().toLowerCase();
+    const matchedSubjectIdsFromQuestions = new Set(
+      matchingQuestionHits.map((q) => q.paper_id)
+    );
 
     return subjects.filter((subject) => {
       const offeringsText = subject.offerings
-        .map((o) => `${o.branch} Sem ${o.semester}`)
+        .map((o) => `${o.branch_code} Sem ${o.semester_number}`)
         .join(", ")
         .toLowerCase();
 
-      const matchingSubjectQuestions = questions.some(
-        (q) =>
-          q.subjectCode === subject.code &&
-          (q.text.toLowerCase().includes(query) ||
-            q.moduleTitle.toLowerCase().includes(query))
+      const hasQuestionMatch = papers.some(
+        (p) =>
+          p.subject_id === subject.id &&
+          matchedSubjectIdsFromQuestions.has(p.id)
       );
 
       const matchesSearch =
         !query ||
-        subject.code.toLowerCase().includes(query) ||
-        subject.name.toLowerCase().includes(query) ||
+        subject.official_code.toLowerCase().includes(query) ||
+        subject.official_name.toLowerCase().includes(query) ||
         offeringsText.includes(query) ||
-        matchingSubjectQuestions;
+        hasQuestionMatch;
 
       if (!matchesSearch) return false;
-
       if (mode === "topic") return true;
 
-      if (subjectFilter && subject.code !== subjectFilter) {
+      if (subjectFilter && subject.official_code !== subjectFilter) {
         return false;
       }
 
       if (branchFilter || semesterFilter) {
         const semNumber = semesterFilter ? Number(semesterFilter) : null;
         const hasMatchingOffering = subject.offerings.some((o) => {
-          const branchOk = !branchFilter || o.branch === branchFilter;
-          const semOk = semNumber === null || o.semester === semNumber;
+          const branchOk = !branchFilter || o.branch_code === branchFilter;
+          const semOk = semNumber === null || o.semester_number === semNumber;
           return branchOk && semOk;
         });
         if (!hasMatchingOffering) return false;
@@ -92,12 +172,13 @@ export function SubjectDiscoveryClient({
       if (examTypeFilter || yearFilter) {
         const yearNum = yearFilter ? Number(yearFilter) : null;
         const hasMatchingPaper = papers.some((p) => {
-          if (p.relatedSubjectCode !== subject.code) return false;
-          const branchOk = !branchFilter || p.branch === branchFilter;
+          if (p.subject_id !== subject.id && p.subject_code !== subject.official_code)
+            return false;
+          const branchOk = !branchFilter || p.branch_code === branchFilter;
           const semOk =
-            !semesterFilter || p.semester === Number(semesterFilter);
-          const examOk = !examTypeFilter || p.examType === examTypeFilter;
-          const yearOk = yearNum === null || p.year === yearNum;
+            !semesterFilter || p.semester_number === Number(semesterFilter);
+          const examOk = !examTypeFilter || p.exam_type === examTypeFilter;
+          const yearOk = yearNum === null || p.exam_year === yearNum;
           return branchOk && semOk && examOk && yearOk;
         });
         if (!hasMatchingPaper) return false;
@@ -108,43 +189,7 @@ export function SubjectDiscoveryClient({
   }, [
     subjects,
     papers,
-    questions,
-    searchQuery,
-    mode,
-    branchFilter,
-    semesterFilter,
-    subjectFilter,
-    examTypeFilter,
-    yearFilter,
-  ]);
-
-  const matchingQuestionHits = useMemo(() => {
-    const query = searchQuery.trim().toLowerCase();
-    if (query.length < 2) return [];
-
-    return questions
-      .filter((q) => {
-        const matchesQuery =
-          q.text.toLowerCase().includes(query) ||
-          q.moduleTitle.toLowerCase().includes(query) ||
-          q.questionNumber.toLowerCase().includes(query);
-        if (!matchesQuery) return false;
-
-        if (mode === "strict") {
-          if (branchFilter && q.sourceBranch !== branchFilter) return false;
-          if (semesterFilter && q.sourceSemester !== Number(semesterFilter))
-            return false;
-          if (subjectFilter && q.subjectCode !== subjectFilter) return false;
-          if (examTypeFilter && q.sourceExamType !== examTypeFilter)
-            return false;
-          if (yearFilter && q.sourceYear !== Number(yearFilter)) return false;
-        }
-
-        return true;
-      })
-      .slice(0, 5);
-  }, [
-    questions,
+    matchingQuestionHits,
     searchQuery,
     mode,
     branchFilter,
@@ -296,8 +341,8 @@ export function SubjectDiscoveryClient({
                   >
                     <option value="">All Subjects</option>
                     {subjects.map((subject) => (
-                      <option key={subject.code} value={subject.code}>
-                        {subject.code}
+                      <option key={subject.id} value={subject.official_code}>
+                        {subject.official_code}
                       </option>
                     ))}
                   </select>
@@ -371,35 +416,62 @@ export function SubjectDiscoveryClient({
         </div>
       </section>
 
-      {/* Subject Cards Grid (3-column) */}
+      {/* Subject Cards Grid */}
       <section aria-label="Subjects">
-        {filteredSubjects.length > 0 ? (
+        {loading ? (
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+            {[1, 2, 3].map((i) => (
+              <div
+                key={i}
+                className="h-44 bg-surface-container-lowest border border-outline-variant rounded-xl animate-pulse"
+              />
+            ))}
+          </div>
+        ) : apiError ? (
+          <div className="bg-surface-container-lowest border border-outline-variant rounded-xl p-10 text-center max-w-xl mx-auto space-y-3">
+            <p className="text-label-lg text-on-surface">
+              Unable to reach the Vidyapeethh backend
+            </p>
+            <p className="text-body-sm text-on-surface-variant">{apiError}</p>
+            <button
+              type="button"
+              onClick={handleRetry}
+              className="px-4 py-2 rounded-xl bg-primary-container text-on-primary text-label-md hover:bg-primary"
+            >
+              Retry
+            </button>
+          </div>
+        ) : filteredSubjects.length > 0 ? (
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
             {filteredSubjects.map((subject) => {
-              const offeringsSummary = subject.offerings
-                .map((o) => `${o.branch} Sem ${o.semester}`)
-                .join(", ");
+              const offeringsSummary =
+                subject.offerings.length > 0
+                  ? subject.offerings
+                      .map((o) => `${o.branch_code} Sem ${o.semester_number}`)
+                      .join(", ")
+                  : "MAKAUT B.Tech";
 
               return (
                 <Link
-                  key={subject.code}
-                  href={buildSubjectHref(subject.code)}
+                  key={subject.id}
+                  href={buildSubjectHref(subject.official_code)}
                   className="group block bg-surface-container-lowest border border-outline-variant rounded-xl p-6 hover:border-primary-container/60 transition-colors focus:outline-none focus:ring-2 focus:ring-primary focus:ring-offset-2"
                 >
                   <div className="flex items-center justify-between mb-3">
                     <span className="inline-block px-2 py-0.5 bg-surface-container-low text-on-surface-variant text-label-sm rounded-lg tabular-nums">
-                      {subject.code}
+                      {subject.official_code}
                     </span>
                   </div>
                   <h2 className="text-headline-sm text-on-surface group-hover:text-primary transition-colors mb-2">
-                    {subject.name}
+                    {subject.official_name}
                   </h2>
                   <p className="text-body-sm text-on-surface-variant mb-4">
-                    {subject.name} · {offeringsSummary}
+                    {subject.official_name} · {offeringsSummary}
                   </p>
                   <div className="pt-3 border-t border-outline-variant/60 flex items-center justify-between">
                     <span className="text-label-md text-on-surface-variant tabular-nums">
-                      {subject.storedPapersCount} stored papers
+                      {subject.stored_papers_count} stored{" "}
+                      {subject.stored_papers_count === 1 ? "paper" : "papers"}
                     </span>
                   </div>
                 </Link>
@@ -407,18 +479,32 @@ export function SubjectDiscoveryClient({
             })}
           </div>
         ) : (
-          <div className="bg-surface-container-lowest border border-outline-variant rounded-xl p-10 text-center max-w-xl mx-auto">
+          <div className="bg-surface-container-lowest border border-outline-variant rounded-xl p-10 text-center max-w-xl mx-auto space-y-2">
             <p className="text-label-lg text-on-surface">
-              No subjects match your current search or filter criteria
+              {subjects.length === 0
+                ? "No subjects in the library yet"
+                : "No subjects match your current search or filter criteria"}
             </p>
-            <p className="text-body-sm text-on-surface-variant mt-1">
-              Try clearing your filters or switching back to Topic Discovery.
+            <p className="text-body-sm text-on-surface-variant">
+              {subjects.length === 0
+                ? "Open the Admin Dashboard to add MAKAUT subjects, upload syllabi, and publish real question papers."
+                : "Try clearing your filters or switching back to Topic Discovery."}
             </p>
+            {subjects.length === 0 && (
+              <div className="pt-2">
+                <Link
+                  href="/admin"
+                  className="inline-flex items-center px-4 py-2 rounded-xl bg-primary-container text-on-primary text-label-md hover:bg-primary transition-colors"
+                >
+                  Open Admin Dashboard
+                </Link>
+              </div>
+            )}
           </div>
         )}
       </section>
 
-      {/* Matching Extracted Questions Preview (when searching by keyword) */}
+      {/* Matching Extracted Questions Preview */}
       {matchingQuestionHits.length > 0 && (
         <section
           aria-label="Matching Extracted Questions"
@@ -441,28 +527,27 @@ export function SubjectDiscoveryClient({
               >
                 <div className="space-y-1">
                   <div className="flex flex-wrap items-center gap-2">
-                    <span className="text-label-sm bg-surface-container-low text-on-surface-variant px-2 py-0.5 rounded-lg tabular-nums">
-                      {q.subjectCode}
-                    </span>
                     <span className="text-label-md text-primary tabular-nums">
-                      {q.questionNumber}
+                      {q.question_number}
                     </span>
-                    <span className="text-label-sm bg-primary-fixed text-on-primary-fixed-variant px-2 py-0.5 rounded-lg">
-                      {q.moduleTitle}
-                    </span>
+                    {q.topic_titles[0] && (
+                      <span className="text-label-sm bg-primary-fixed text-on-primary-fixed-variant px-2 py-0.5 rounded-lg">
+                        {q.topic_titles[0]}
+                      </span>
+                    )}
                     <span className="text-label-sm text-on-surface-variant tabular-nums">
                       {q.marks} {q.marks === 1 ? "Mark" : "Marks"}
                     </span>
                   </div>
-                  <p className="text-body-md text-on-surface">{q.text}</p>
+                  <p className="text-body-md text-on-surface">{q.question_text}</p>
                   <p className="text-label-md text-on-surface-variant">
-                    Source: {formatOrdinalSemester(q.sourceSemester)}{" "}
-                    {q.sourceBranch} · {q.sourceExamType} {q.sourceYear}
+                    Source: {formatOrdinalSemester(q.source_semester)}{" "}
+                    {q.source_branch} · {q.source_exam_type} {q.source_year}
                   </p>
                 </div>
                 <div className="flex items-center gap-2 shrink-0">
                   <Link
-                    href={`/papers/${q.paperId}`}
+                    href={`/papers/${q.paper_id}`}
                     className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-surface-container-lowest text-on-surface-variant border border-outline-variant text-label-md hover:border-outline hover:text-on-surface transition-colors"
                   >
                     <FileText className="w-4 h-4" aria-hidden="true" />

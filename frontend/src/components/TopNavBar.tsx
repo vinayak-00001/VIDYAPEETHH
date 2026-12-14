@@ -6,6 +6,7 @@ import { usePathname } from "next/navigation";
 export function TopNavBar() {
   const pathname = usePathname();
   const isPapersRoute = pathname.startsWith("/papers");
+  const isAdminRoute = pathname.startsWith("/admin");
 
   return (
     <header className="bg-surface-container-lowest sticky top-0 z-30 border-b border-outline-variant">
@@ -25,9 +26,9 @@ export function TopNavBar() {
         <nav aria-label="Primary Navigation" className="flex items-center gap-6 sm:gap-8">
           <Link
             href="/"
-            aria-current={!isPapersRoute ? "page" : undefined}
+            aria-current={!isPapersRoute && !isAdminRoute ? "page" : undefined}
             className={
-              !isPapersRoute
+              !isPapersRoute && !isAdminRoute
                 ? "text-primary text-label-lg border-b-2 border-primary pb-1 transition-colors duration-150 focus:outline-none focus:ring-2 focus:ring-primary focus:ring-offset-2"
                 : "text-on-surface-variant text-label-lg pb-1 border-b-2 border-transparent hover:text-primary transition-colors duration-150 focus:outline-none focus:ring-2 focus:ring-primary focus:ring-offset-2"
             }
@@ -44,6 +45,17 @@ export function TopNavBar() {
             }
           >
             Question Papers
+          </Link>
+          <Link
+            href="/admin"
+            aria-current={isAdminRoute ? "page" : undefined}
+            className={
+              isAdminRoute
+                ? "text-primary text-label-lg border-b-2 border-primary pb-1 transition-colors duration-150 focus:outline-none focus:ring-2 focus:ring-primary focus:ring-offset-2"
+                : "text-on-surface-variant text-label-lg pb-1 border-b-2 border-transparent hover:text-primary transition-colors duration-150 focus:outline-none focus:ring-2 focus:ring-primary focus:ring-offset-2"
+            }
+          >
+            Admin
           </Link>
         </nav>
       </div>

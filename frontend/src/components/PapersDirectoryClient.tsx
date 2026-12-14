@@ -1,50 +1,72 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { FileText, Search, ArrowRight } from "lucide-react";
-import type { ExtractedQuestion, QuestionPaper } from "@/types/academic";
-import { formatOrdinalSemester } from "@/data/mockAcademicData";
+import { formatOrdinalSemester } from "@/lib/format";
+import { apiFetch, type ApiPaper } from "@/lib/api";
 
-interface PapersDirectoryClientProps {
-  papers: QuestionPaper[];
-  questions: ExtractedQuestion[];
-}
+export function PapersDirectoryClient() {
+  const [papers, setPapers] = useState<ApiPaper[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [apiError, setApiError] = useState<string | null>(null);
 
-export function PapersDirectoryClient({
-  papers,
-  questions,
-}: PapersDirectoryClientProps) {
   const [searchQuery, setSearchQuery] = useState("");
   const [branchFilter, setBranchFilter] = useState("");
   const [semesterFilter, setSemesterFilter] = useState("");
   const [examTypeFilter, setExamTypeFilter] = useState("");
   const [yearFilter, setYearFilter] = useState("");
 
-  const questionCountsByPaper = useMemo(() => {
-    const counts: Record<string, number> = {};
-    questions.forEach((q) => {
-      counts[q.paperId] = (counts[q.paperId] ?? 0) + 1;
-    });
-    return counts;
-  }, [questions]);
+  const [reloadTick, setReloadTick] = useState(0);
+
+  useEffect(() => {
+    let active = true;
+    apiFetch<ApiPaper[]>("/api/papers")
+      .then((apiPapers) => {
+        if (!active) return;
+        setPapers(apiPapers);
+        setApiError(null);
+      })
+      .catch((err) => {
+        if (!active) return;
+        setApiError(
+          err instanceof Error
+            ? err.message
+            : "Unable to load question papers from the backend."
+        );
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [reloadTick]);
+
+  function handleRetry() {
+    setLoading(true);
+    setApiError(null);
+    setReloadTick((t) => t + 1);
+  }
 
   const branches = useMemo(() => {
-    return Array.from(new Set(papers.map((p) => p.branch))).sort();
+    return Array.from(new Set(papers.map((p) => p.branch_code))).sort();
   }, [papers]);
 
   const semesters = useMemo(() => {
-    return Array.from(new Set(papers.map((p) => p.semester))).sort(
+    return Array.from(new Set(papers.map((p) => p.semester_number))).sort(
       (a, b) => a - b
     );
   }, [papers]);
 
   const examTypes = useMemo(() => {
-    return Array.from(new Set(papers.map((p) => p.examType))).sort();
+    return Array.from(new Set(papers.map((p) => p.exam_type))).sort();
   }, [papers]);
 
   const years = useMemo(() => {
-    return Array.from(new Set(papers.map((p) => p.year))).sort((a, b) => b - a);
+    return Array.from(new Set(papers.map((p) => p.exam_year))).sort(
+      (a, b) => b - a
+    );
   }, [papers]);
 
   const filteredPapers = useMemo(() => {
@@ -52,17 +74,17 @@ export function PapersDirectoryClient({
     return papers.filter((paper) => {
       const matchesQuery =
         !query ||
-        paper.subjectCode.toLowerCase().includes(query) ||
-        paper.subjectName.toLowerCase().includes(query) ||
-        paper.branch.toLowerCase().includes(query) ||
-        String(paper.year).includes(query);
+        paper.subject_code.toLowerCase().includes(query) ||
+        paper.subject_name.toLowerCase().includes(query) ||
+        paper.branch_code.toLowerCase().includes(query) ||
+        String(paper.exam_year).includes(query);
 
       if (!matchesQuery) return false;
-      if (branchFilter && paper.branch !== branchFilter) return false;
-      if (semesterFilter && paper.semester !== Number(semesterFilter))
+      if (branchFilter && paper.branch_code !== branchFilter) return false;
+      if (semesterFilter && paper.semester_number !== Number(semesterFilter))
         return false;
-      if (examTypeFilter && paper.examType !== examTypeFilter) return false;
-      if (yearFilter && paper.year !== Number(yearFilter)) return false;
+      if (examTypeFilter && paper.exam_type !== examTypeFilter) return false;
+      if (yearFilter && paper.exam_year !== Number(yearFilter)) return false;
 
       return true;
     });
@@ -205,75 +227,105 @@ export function PapersDirectoryClient({
 
       {/* Papers List */}
       <section aria-label="Stored Question Papers" className="mt-6">
-        {filteredPapers.length === 0 ? (
-          <div className="bg-surface-container-lowest border border-outline-variant rounded-xl p-10 text-center">
+        {loading ? (
+          <div className="h-40 bg-surface-container-lowest border border-outline-variant rounded-xl animate-pulse" />
+        ) : apiError ? (
+          <div className="bg-surface-container-lowest border border-outline-variant rounded-xl p-10 text-center space-y-3">
             <p className="text-label-lg text-on-surface">
-              No question papers match these filters
+              Unable to reach the Vidyapeethh backend
             </p>
-            <p className="text-body-sm text-on-surface-variant mt-1">
-              Clear one or more filters to view stored MAKAUT papers.
+            <p className="text-body-sm text-on-surface-variant">{apiError}</p>
+            <button
+              type="button"
+              onClick={handleRetry}
+              className="px-4 py-2 rounded-xl bg-primary-container text-on-primary text-label-md hover:bg-primary"
+            >
+              Retry
+            </button>
+          </div>
+        ) : filteredPapers.length === 0 ? (
+          <div className="bg-surface-container-lowest border border-outline-variant rounded-xl p-10 text-center space-y-2">
+            <p className="text-label-lg text-on-surface">
+              {papers.length === 0
+                ? "No published question papers yet"
+                : "No question papers match these filters"}
             </p>
+            <p className="text-body-sm text-on-surface-variant">
+              {papers.length === 0
+                ? "Upload and publish real MAKAUT question papers from the Admin Dashboard."
+                : "Clear one or more filters to view stored MAKAUT papers."}
+            </p>
+            {papers.length === 0 && (
+              <div className="pt-2">
+                <Link
+                  href="/admin"
+                  className="inline-flex items-center px-4 py-2 rounded-xl bg-primary-container text-on-primary text-label-md hover:bg-primary transition-colors"
+                >
+                  Open Admin Dashboard
+                </Link>
+              </div>
+            )}
           </div>
         ) : (
           <div className="bg-surface-container-lowest border border-outline-variant rounded-xl divide-y divide-outline-variant overflow-hidden">
-            {filteredPapers.map((paper) => {
-              const extractedCount = questionCountsByPaper[paper.id] ?? 0;
-
-              return (
-                <Link
-                  key={paper.id}
-                  href={`/papers/${paper.id}`}
-                  className="group flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 p-5 hover:bg-surface-container-low transition-colors duration-150 focus:outline-none focus:ring-2 focus:ring-inset focus:ring-primary"
-                >
-                  <div className="space-y-1.5">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="px-2 py-0.5 rounded-lg bg-primary-fixed text-on-primary-fixed-variant text-label-sm tabular-nums">
-                        {paper.subjectCode}
-                      </span>
-                      <h2 className="text-headline-sm text-on-surface group-hover:text-primary transition-colors">
-                        {paper.subjectName}
-                      </h2>
-                    </div>
-
-                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-body-sm text-on-surface-variant tabular-nums">
-                      <span>Branch: {paper.branch}</span>
-                      <span aria-hidden="true" className="text-outline-variant">
-                        •
-                      </span>
-                      <span>
-                        Semester: {formatOrdinalSemester(paper.semester)}
-                      </span>
-                      <span aria-hidden="true" className="text-outline-variant">
-                        •
-                      </span>
-                      <span>Exam: {paper.examType}</span>
-                      <span aria-hidden="true" className="text-outline-variant">
-                        •
-                      </span>
-                      <span>Year: {paper.year}</span>
-                      <span aria-hidden="true" className="text-outline-variant">
-                        •
-                      </span>
-                      <span>{paper.pages.length} Pages</span>
-                    </div>
+            {filteredPapers.map((paper) => (
+              <Link
+                key={paper.id}
+                href={`/papers/${paper.id}`}
+                className="group flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 p-5 hover:bg-surface-container-low transition-colors duration-150 focus:outline-none focus:ring-2 focus:ring-inset focus:ring-primary"
+              >
+                <div className="space-y-1.5">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="px-2 py-0.5 rounded-lg bg-primary-fixed text-on-primary-fixed-variant text-label-sm tabular-nums">
+                      {paper.subject_code}
+                    </span>
+                    <h2 className="text-headline-sm text-on-surface group-hover:text-primary transition-colors">
+                      {paper.subject_name}
+                    </h2>
                   </div>
 
-                  <div className="flex items-center gap-3 shrink-0">
-                    <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-surface-container-low text-on-secondary-container text-label-md tabular-nums border border-outline-variant/60">
-                      <FileText className="w-3.5 h-3.5" aria-hidden="true" />
-                      {extractedCount} Extracted
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-body-sm text-on-surface-variant tabular-nums">
+                    <span>Branch: {paper.branch_code}</span>
+                    <span aria-hidden="true" className="text-outline-variant">
+                      •
                     </span>
-                    <span className="inline-flex items-center gap-1 text-label-md text-primary">
-                      Open Paper
-                      <ArrowRight
-                        className="w-4 h-4 group-hover:translate-x-0.5 transition-transform"
-                        aria-hidden="true"
-                      />
+                    <span>
+                      Semester: {formatOrdinalSemester(paper.semester_number)}
                     </span>
+                    <span aria-hidden="true" className="text-outline-variant">
+                      •
+                    </span>
+                    <span>Exam: {paper.exam_type}</span>
+                    <span aria-hidden="true" className="text-outline-variant">
+                      •
+                    </span>
+                    <span>Year: {paper.exam_year}</span>
+                    {paper.page_count && (
+                      <>
+                        <span aria-hidden="true" className="text-outline-variant">
+                          •
+                        </span>
+                        <span>{paper.page_count} Pages</span>
+                      </>
+                    )}
                   </div>
-                </Link>
-              );
-            })}
+                </div>
+
+                <div className="flex items-center gap-3 shrink-0">
+                  <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-surface-container-low text-on-secondary-container text-label-md tabular-nums border border-outline-variant/60">
+                    <FileText className="w-3.5 h-3.5" aria-hidden="true" />
+                    Original PDF
+                  </span>
+                  <span className="inline-flex items-center gap-1 text-label-md text-primary">
+                    Open Paper
+                    <ArrowRight
+                      className="w-4 h-4 group-hover:translate-x-0.5 transition-transform"
+                      aria-hidden="true"
+                    />
+                  </span>
+                </div>
+              </Link>
+            ))}
           </div>
         )}
       </section>
