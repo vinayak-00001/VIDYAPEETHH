@@ -4,7 +4,7 @@ from alembic import context
 from sqlalchemy import engine_from_config, pool
 
 from app.core.config import get_settings
-from app.core.database import Base
+from app.core.database import Base, build_database_connect_args
 import app.models  # noqa: F401 - register all SQLAlchemy models
 
 config = context.config
@@ -36,6 +36,7 @@ def run_migrations_online() -> None:
         config.get_section(config.config_ini_section, {}),
         prefix="sqlalchemy.",
         poolclass=pool.NullPool,
+        connect_args=build_database_connect_args(settings),
     )
 
     with connectable.connect() as connection:

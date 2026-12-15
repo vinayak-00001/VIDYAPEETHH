@@ -10,12 +10,13 @@ from app.api.routes_mapping import router as mapping_router
 from app.api.routes_papers import router as papers_router
 from app.api.routes_questions import router as questions_router
 from app.api.routes_search import router as search_router
-from app.core.config import get_settings
+from app.core.config import Settings, get_settings
 
 
-def create_app() -> FastAPI:
+def create_app(settings_override: Settings | None = None) -> FastAPI:
     """Create and configure the Vidyapeethh FastAPI application."""
-    settings = get_settings()
+    settings = settings_override or get_settings()
+    settings.validate_production_security()
 
     app = FastAPI(
         title=settings.app_name,
