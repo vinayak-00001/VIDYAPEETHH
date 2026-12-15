@@ -247,11 +247,24 @@ export function AdminDashboardClient() {
     let active = true;
     async function checkSession() {
       try {
-        const me = await apiFetch<ApiAdminUser>("/api/admin/auth/me");
+        const res = await fetch("/api/admin-session/me", {
+          method: "GET",
+          credentials: "same-origin",
+          cache: "no-store",
+        });
+        if (!res.ok) {
+          throw new Error("Session unavailable");
+        }
+        const data = (await res.json()) as {
+          admin: ApiAdminUser;
+          access_token: string;
+        };
         if (!active) return;
-        setAdminUser(me);
+        setAuthToken(data.access_token || null);
+        setAdminUser(data.admin);
       } catch {
         if (!active) return;
+        setAuthToken(null);
         setAdminUser(null);
       } finally {
         if (active) setAuthChecked(true);
@@ -449,15 +462,24 @@ export function AdminDashboardClient() {
     setLoginError(null);
     setLoginSubmitting(true);
     try {
-      const resp = await apiFetch<{
-        access_token: string;
-        admin: ApiAdminUser;
-      }>("/api/admin/auth/login", {
+      const res = await fetch("/api/admin-session/login", {
         method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "same-origin",
+        cache: "no-store",
         body: JSON.stringify({ email: loginEmail, password: loginPassword }),
       });
-      setAuthToken(resp.access_token);
-      setAdminUser(resp.admin);
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(
+          typeof data?.detail === "string"
+            ? data.detail
+            : `Login failed (${res.status})`
+        );
+      }
+      const typed = data as { access_token: string; admin: ApiAdminUser };
+      setAuthToken(typed.access_token);
+      setAdminUser(typed.admin);
       setLoginPassword("");
     } catch (err) {
       setLoginError(
@@ -470,12 +492,68 @@ export function AdminDashboardClient() {
 
   async function handleLogout() {
     try {
-      await apiFetch("/api/admin/auth/logout", { method: "POST" });
+      const headers: Record<string, string> = {};
+      if (authToken) {
+        headers.Authorization = `Bearer ${authToken}`;
+      }
+      await fetch("/api/admin-session/logout", {
+        method: "POST",
+        headers,
+        credentials: "same-origin",
+        cache: "no-store",
+      });
     } catch {
       // ignore logout error
     }
     setAuthToken(null);
     setAdminUser(null);
+  }
+
+  async function handleOpenSyllabusSourcePdf(syllabusVersionId: string) {
+    setErrorMessage(null);
+    const previewTab = window.open("", "_blank");
+    try {
+      const headers: Record<string, string> = {};
+      if (authToken) {
+        headers.Authorization = `Bearer ${authToken}`;
+      }
+      const res = await fetch(
+        `${getApiBaseUrl()}/api/admin/syllabi/${encodeURIComponent(syllabusVersionId)}/pdf`,
+        {
+          method: "GET",
+          headers,
+          credentials: "include",
+          cache: "no-store",
+        }
+      );
+      if (!res.ok) {
+        let message = `Unable to open syllabus PDF (${res.status})`;
+        try {
+          const errJson = await res.json();
+          if (typeof errJson?.detail === "string") message = errJson.detail;
+        } catch {
+          // ignore
+        }
+        throw new Error(message);
+      }
+      const blob = await res.blob();
+      const blobUrl = URL.createObjectURL(
+        new Blob([blob], { type: "application/pdf" })
+      );
+      if (previewTab) {
+        previewTab.location.href = blobUrl;
+      } else {
+        window.open(blobUrl, "_blank", "noopener,noreferrer");
+      }
+      setTimeout(() => URL.revokeObjectURL(blobUrl), 60_000);
+    } catch (err) {
+      if (previewTab) previewTab.close();
+      setErrorMessage(
+        err instanceof Error
+          ? err.message
+          : "Unable to preview syllabus source PDF."
+      );
+    }
   }
 
   async function uploadSyllabusFileBatch(
@@ -2658,14 +2736,13 @@ export function AdminDashboardClient() {
                         </p>
                         <div className="flex items-center gap-2">
                           {sv.source_pdf_storage_key && (
-                            <a
-                              href={`${getApiBaseUrl()}/api/admin/syllabi/${sv.id}/pdf`}
-                              target="_blank"
-                              rel="noreferrer"
+                            <button
+                              type="button"
+                              onClick={() => void handleOpenSyllabusSourcePdf(sv.id)}
                               className="px-2 py-1 rounded border border-outline-variant text-label-sm text-primary hover:bg-primary-fixed/40"
                             >
                               Source PDF
-                            </a>
+                            </button>
                           )}
                           <button
                             type="button"

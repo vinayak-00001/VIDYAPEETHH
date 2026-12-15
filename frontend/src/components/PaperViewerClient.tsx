@@ -32,6 +32,7 @@ export function PaperViewerClient({ paperId }: PaperViewerClientProps) {
 
   const [paper, setPaper] = useState<ApiPaper | null>(null);
   const [questions, setQuestions] = useState<ApiExtractedQuestion[]>([]);
+  const [draftPdfBlobUrl, setDraftPdfBlobUrl] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedQuestionId, setSelectedQuestionId] = useState<string | null>(
     null
@@ -42,22 +43,92 @@ export function PaperViewerClient({ paperId }: PaperViewerClientProps) {
 
   useEffect(() => {
     let active = true;
+    let createdBlobUrl: string | null = null;
+
+    async function fetchAdminDraftToken(): Promise<string | null> {
+      try {
+        const res = await fetch("/api/admin-session/me", {
+          method: "GET",
+          credentials: "same-origin",
+          cache: "no-store",
+        });
+        if (!res.ok) return null;
+        const data = (await res.json()) as { access_token?: string };
+        return data.access_token || null;
+      } catch {
+        return null;
+      }
+    }
+
     async function loadPaper() {
       setLoading(true);
       setApiError(null);
       try {
-        const [apiPaper, apiQuestions] = await Promise.all([
-          apiFetch<ApiPaper>(`/api/papers/${encodeURIComponent(paperId)}`),
-          apiFetch<ApiExtractedQuestion[]>(
-            `/api/papers/${encodeURIComponent(paperId)}/questions`
-          ),
-        ]);
-        if (!active) return;
+        let adminToken: string | null = null;
+        let apiPaper: ApiPaper;
+        let apiQuestions: ApiExtractedQuestion[];
+
+        try {
+          [apiPaper, apiQuestions] = await Promise.all([
+            apiFetch<ApiPaper>(`/api/papers/${encodeURIComponent(paperId)}`),
+            apiFetch<ApiExtractedQuestion[]>(
+              `/api/papers/${encodeURIComponent(paperId)}/questions`
+            ),
+          ]);
+        } catch (firstErr) {
+          if (!(firstErr instanceof ApiRequestError) || firstErr.status !== 404) {
+            throw firstErr;
+          }
+          adminToken = await fetchAdminDraftToken();
+          if (!adminToken) {
+            throw firstErr;
+          }
+          [apiPaper, apiQuestions] = await Promise.all([
+            apiFetch<ApiPaper>(`/api/papers/${encodeURIComponent(paperId)}`, {
+              token: adminToken,
+            }),
+            apiFetch<ApiExtractedQuestion[]>(
+              `/api/papers/${encodeURIComponent(paperId)}/questions`,
+              { token: adminToken }
+            ),
+          ]);
+        }
+
+        if (!apiPaper.is_published) {
+          if (!adminToken) {
+            adminToken = await fetchAdminDraftToken();
+          }
+          if (adminToken) {
+            const pdfRes = await fetch(
+              `${getApiBaseUrl()}/api/papers/${encodeURIComponent(apiPaper.id)}/pdf`,
+              {
+                method: "GET",
+                headers: { Authorization: `Bearer ${adminToken}` },
+                credentials: "include",
+                cache: "no-store",
+              }
+            );
+            if (pdfRes.ok) {
+              const rawBlob = await pdfRes.blob();
+              createdBlobUrl = URL.createObjectURL(
+                new Blob([rawBlob], { type: "application/pdf" })
+              );
+            }
+          }
+        }
+
+        if (!active) {
+          if (createdBlobUrl) URL.revokeObjectURL(createdBlobUrl);
+          return;
+        }
         setPaper(apiPaper);
         setQuestions(apiQuestions);
+        setDraftPdfBlobUrl(createdBlobUrl);
         setNotFoundError(false);
       } catch (err) {
+        if (createdBlobUrl) URL.revokeObjectURL(createdBlobUrl);
         if (!active) return;
+        setDraftPdfBlobUrl(null);
         if (err instanceof ApiRequestError && err.status === 404) {
           setNotFoundError(true);
         } else {
@@ -74,6 +145,7 @@ export function PaperViewerClient({ paperId }: PaperViewerClientProps) {
     void loadPaper();
     return () => {
       active = false;
+      if (createdBlobUrl) URL.revokeObjectURL(createdBlobUrl);
     };
   }, [paperId]);
 
@@ -146,6 +218,9 @@ export function PaperViewerClient({ paperId }: PaperViewerClientProps) {
   }
 
   const livePdfUrl = `${getApiBaseUrl()}/api/papers/${encodeURIComponent(paper.id)}/pdf`;
+  const effectivePdfUrl = !paper.is_published && draftPdfBlobUrl ? draftPdfBlobUrl : livePdfUrl;
+  const effectiveDownloadUrl =
+    !paper.is_published && draftPdfBlobUrl ? draftPdfBlobUrl : `${livePdfUrl}?download=true`;
 
   return (
     <div className="flex-1 flex flex-col">
@@ -207,7 +282,7 @@ export function PaperViewerClient({ paperId }: PaperViewerClientProps) {
 
           <div className="flex items-center shrink-0">
             <a
-              href={`${livePdfUrl}?download=true`}
+              href={effectiveDownloadUrl}
               download={paper.original_filename}
               className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-primary-container text-on-primary text-label-lg hover:bg-primary transition-colors duration-150 focus:outline-none focus:ring-2 focus:ring-primary focus:ring-offset-2"
             >
@@ -244,7 +319,7 @@ export function PaperViewerClient({ paperId }: PaperViewerClientProps) {
 
                 <div className="flex items-center gap-3">
                   <a
-                    href={livePdfUrl}
+                    href={effectivePdfUrl}
                     target="_blank"
                     rel="noopener noreferrer"
                     className="inline-flex items-center gap-1.5 text-label-md text-primary hover:underline"
@@ -275,7 +350,7 @@ export function PaperViewerClient({ paperId }: PaperViewerClientProps) {
               </div>
 
               <iframe
-                src={livePdfUrl}
+                src={effectivePdfUrl}
                 title={paper.original_filename}
                 className="flex-1 w-full bg-surface-container border-0"
               />

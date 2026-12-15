@@ -2,7 +2,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.api.deps import get_current_admin
+from app.api.deps import get_current_admin, get_optional_admin
 from app.core.config import get_settings
 from app.core.database import get_db
 from app.core.security import create_access_token, verify_password
@@ -52,13 +52,14 @@ def admin_login(
         )
 
     admin_login_limiter.clear_key(email_key)
-    token = create_access_token(str(admin.id))
+    token = create_access_token(str(admin.id), token_version=admin.token_version)
     response.set_cookie(
         key=settings.admin_cookie_name,
         value=token,
         httponly=True,
         samesite="lax",
-        secure=settings.app_env == "production",
+        secure=settings.is_production,
+        path="/",
         max_age=settings.jwt_expire_minutes * 60,
     )
     return AdminLoginResponse(
@@ -68,10 +69,24 @@ def admin_login(
 
 
 @router.post("/logout")
-def admin_logout(response: Response) -> dict[str, str]:
-    """Clear the admin session cookie."""
+def admin_logout(
+    response: Response,
+    db: Session = Depends(get_db),
+    current_admin: AdminUser | None = Depends(get_optional_admin),
+) -> dict[str, str]:
+    """Revoke all existing sessions for the authenticated admin via token_version and clear cookie."""
+    if current_admin is not None:
+        current_admin.token_version += 1
+        db.commit()
+
     settings = get_settings()
-    response.delete_cookie(key=settings.admin_cookie_name, samesite="lax")
+    response.delete_cookie(
+        key=settings.admin_cookie_name,
+        httponly=True,
+        samesite="lax",
+        secure=settings.is_production,
+        path="/",
+    )
     return {"status": "logged_out"}
 
 

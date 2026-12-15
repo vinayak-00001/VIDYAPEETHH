@@ -81,6 +81,11 @@ def get_current_admin(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Admin account not found or inactive.",
         )
+    if payload.get("tv") != admin.token_version:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Admin token has been revoked.",
+        )
     return admin
 
 
@@ -100,6 +105,9 @@ def get_optional_admin(
         admin_id = uuid.UUID(str(payload["sub"]))
     except ValueError:
         return None
-    return db.scalar(
+    admin = db.scalar(
         select(AdminUser).where(AdminUser.id == admin_id, AdminUser.is_active.is_(True))
     )
+    if not admin or payload.get("tv") != admin.token_version:
+        return None
+    return admin
