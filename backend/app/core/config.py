@@ -51,6 +51,7 @@ class Settings(BaseSettings):
     admin_cookie_name: str = "vidyapeethh_admin_token"
 
     cors_origins: str = "http://localhost:3000,http://127.0.0.1:3000"
+    allowed_hosts: str = ""
 
     # Configurable AI provider settings (Gemini free-tier default, local Ollama option)
     ai_provider: str = "gemini"
@@ -110,6 +111,10 @@ class Settings(BaseSettings):
     @property
     def cors_origin_list(self) -> list[str]:
         return [o.strip().rstrip("/") for o in self.cors_origins.split(",") if o.strip()]
+
+    @property
+    def allowed_host_list(self) -> list[str]:
+        return [h.strip() for h in self.allowed_hosts.split(",") if h.strip()]
 
     @property
     def storage_path(self) -> Path:

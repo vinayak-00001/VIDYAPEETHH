@@ -1,3 +1,4 @@
+import logging
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
@@ -23,6 +24,7 @@ from app.services.answer_cache import get_or_generate_cached_answer
 from app.services.rate_limiter import ai_generation_limiter, extract_client_key
 
 router = APIRouter(tags=["ai-answers"])
+logger = logging.getLogger("vidyapeethh.answers")
 
 
 def _serialize_answer(row: AiGeneratedAnswer, cache_hit: bool = False) -> AiAnswerOut:
@@ -87,9 +89,14 @@ def request_question_answer(
             before_generate=_consume_quota_if_uncached,
         )
     except AiProviderError as exc:
+        logger.warning(
+            "AI answer generation failed for question_id=%s (%s)",
+            question.id,
+            type(exc).__name__,
+        )
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail=str(exc),
+            detail="AI answer service is temporarily unavailable.",
         ) from exc
 
     return _serialize_answer(answer_row, cache_hit=cache_hit)

@@ -9,6 +9,11 @@ export function getBackendBaseUrl(): string {
   if (configured && configured.trim()) {
     return configured.trim().replace(/\/$/, "");
   }
+  if (process.env.NODE_ENV === "production" && process.env.VERCEL === "1") {
+    throw new Error(
+      "API_INTERNAL_URL or NEXT_PUBLIC_API_URL must be configured on Vercel production."
+    );
+  }
   return "http://127.0.0.1:8000";
 }
 

@@ -1,6 +1,7 @@
 from pathlib import Path
 import re
 import uuid
+import logging
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile, status
 from fastapi.responses import FileResponse, Response
@@ -55,6 +56,7 @@ from app.schemas.academic import (
 )
 
 router = APIRouter(tags=["academic"])
+logger = logging.getLogger("vidyapeethh.academic")
 
 
 def _serialize_subject(subject: Subject, stored_papers_count: int = 0) -> SubjectOut:
@@ -474,9 +476,11 @@ async def upload_syllabus_pdf(
                 max_pages=settings.max_syllabus_pdf_pages,
             )
     except OcrUnavailableError as exc:
+        logger.warning("OCR unavailable during syllabus PDF upload: %s", exc)
         storage.delete(stored.storage_key)
         raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Document OCR service is temporarily unavailable.",
         ) from exc
     except PdfPageLimitExceededError as exc:
         storage.delete(stored.storage_key)
@@ -539,8 +543,10 @@ async def upload_syllabus_images(
     except InvalidImageError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     except OcrUnavailableError as exc:
+        logger.warning("OCR unavailable during syllabus image upload: %s", exc)
         raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Document OCR service is temporarily unavailable.",
         ) from exc
 
     full_text = "\n".join(p.raw_text for p in extraction.pages if p.raw_text).strip()
@@ -689,8 +695,12 @@ async def extract_whole_semester_syllabus(
                     max_pages=settings.max_syllabus_pdf_pages,
                 )
         except OcrUnavailableError as exc:
+            logger.warning("OCR unavailable during whole-semester PDF extraction: %s", exc)
             storage.delete(stored.storage_key)
-            raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Document OCR service is temporarily unavailable.",
+            ) from exc
         except PdfPageLimitExceededError as exc:
             storage.delete(stored.storage_key)
             raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from exc
@@ -707,7 +717,11 @@ async def extract_whole_semester_syllabus(
         except InvalidImageError as exc:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
         except OcrUnavailableError as exc:
-            raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
+            logger.warning("OCR unavailable during whole-semester image extraction: %s", exc)
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Document OCR service is temporarily unavailable.",
+            ) from exc
         stored = storage.save_pdf(combined_pdf_bytes, prefix="syllabi")
 
     parsed_subjects = parse_multi_subject_syllabus_pages(

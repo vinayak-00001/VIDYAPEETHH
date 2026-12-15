@@ -1,3 +1,4 @@
+import logging
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
@@ -29,6 +30,7 @@ from app.services.storage import StorageBackend
 from app.services.vision_extractor import get_vision_extractor
 
 router = APIRouter(tags=["questions"])
+logger = logging.getLogger("vidyapeethh.questions")
 
 
 @router.post(
@@ -155,18 +157,20 @@ def extract_paper_questions(
             detail="Stored PDF file is missing.",
         ) from exc
     except OcrUnavailableError as exc:
+        logger.warning("OCR unavailable during extraction for paper_id=%s: %s", paper.id, exc)
         paper.extraction_status = "failed"
         db.commit()
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail=str(exc),
+            detail="Document OCR service is temporarily unavailable.",
         ) from exc
     except Exception as exc:
+        logger.exception("PDF extraction failed for paper_id=%s (%s)", paper.id, type(exc).__name__)
         paper.extraction_status = "failed"
         db.commit()
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to extract PDF: {exc}",
+            detail="Failed to extract questions from PDF.",
         ) from exc
 
     # Persist/update per-page extraction cache so unchanged pages avoid redundant OCR/Vision calls
