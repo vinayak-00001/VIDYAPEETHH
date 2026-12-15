@@ -54,6 +54,17 @@ class Settings(BaseSettings):
     ai_prompt_version: str = "v1"
     ai_rate_limit_per_minute: int = 10
 
+    # Rate-limiting & trusted reverse-proxy settings (Render edge / LB handling)
+    login_rate_limit_attempts: int = 5
+    login_rate_limit_window_seconds: int = 900
+    analytics_rate_limit_per_minute: int = 60
+    rate_limiter_max_keys: int = 10000
+    trust_proxy_headers: bool | None = None
+    trusted_proxy_cidrs: str = (
+        "127.0.0.1/32,::1/128,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,100.64.0.0/10"
+    )
+    trusted_outer_proxy_hops: int = 0
+
     # Hybrid document extraction setting ('auto' enables Gemini Vision when GEMINI_API_KEY is set, else Tesseract fallback)
     vision_ai_provider: str = "auto"
     gemini_vision_model: str = "gemini-3.5-flash-lite"
@@ -69,6 +80,16 @@ class Settings(BaseSettings):
     @property
     def is_production(self) -> bool:
         return self.app_env == "production"
+
+    @property
+    def effective_trust_proxy_headers(self) -> bool:
+        if self.trust_proxy_headers is not None:
+            return self.trust_proxy_headers
+        return self.is_production
+
+    @property
+    def trusted_proxy_cidr_list(self) -> list[str]:
+        return [c.strip() for c in self.trusted_proxy_cidrs.split(",") if c.strip()]
 
     @property
     def cors_origin_list(self) -> list[str]:

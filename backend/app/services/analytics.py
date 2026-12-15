@@ -1,9 +1,8 @@
-from collections import defaultdict
 from datetime import UTC, datetime, timedelta
 import hashlib
 
 from fastapi import Request
-from sqlalchemy import func, select
+from sqlalchemy import case, func, select
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
@@ -13,17 +12,15 @@ from app.schemas.analytics import (
     EntityTrafficStat,
     TrafficWindowStats,
 )
+from app.services.rate_limiter import extract_client_ip
+
+VIEW_EVENT_TYPES = ("page_view", "subject_view", "topic_view", "paper_view")
 
 
 def compute_anonymized_visitor_hash(request: Request) -> str:
-    """Create a one-way salted hash from client IP + User-Agent (never storing raw PII)."""
+    """Create a one-way salted hash from trusted client IP + User-Agent (never storing raw PII)."""
     settings = get_settings()
-    forwarded = request.headers.get("x-forwarded-for")
-    client_ip = (
-        forwarded.split(",")[0].strip()
-        if forwarded
-        else (request.client.host if request.client else "unknown")
-    )
+    client_ip = extract_client_ip(request)
     user_agent = request.headers.get("user-agent", "")
     raw = f"{settings.jwt_secret_key}:{client_ip}:{user_agent}"
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:32]
@@ -51,74 +48,131 @@ def record_analytics_event(
 
 
 def build_admin_analytics_summary(db: Session) -> AdminAnalyticsSummary:
-    """Compute genuine deterministic traffic, visitor, and AI cache statistics."""
+    """Compute genuine deterministic traffic, visitor, and AI cache statistics via SQL aggregation."""
     now = datetime.now(UTC)
     day_ago = now - timedelta(days=1)
     week_ago = now - timedelta(days=7)
     month_ago = now - timedelta(days=30)
 
-    events = list(db.scalars(select(AnalyticsEvent)).all())
-
-    view_event_types = {"page_view", "subject_view", "topic_view", "paper_view"}
-    total_page_views = sum(1 for e in events if e.event_type in view_event_types)
-
-    visitor_days: dict[str, set[str]] = defaultdict(set)
-    for e in events:
-        if e.visitor_hash:
-            day_str = e.created_at.astimezone(UTC).strftime("%Y-%m-%d")
-            visitor_days[e.visitor_hash].add(day_str)
-
-    estimated_unique_visitors = len(visitor_days)
-    total_visits = sum(len(days) for days in visitor_days.values())
-    new_visitors = sum(1 for days in visitor_days.values() if len(days) == 1)
-    returning_visitors = sum(1 for days in visitor_days.values() if len(days) > 1)
-
-    def _aware(dt: datetime) -> datetime:
-        return dt if dt.tzinfo is not None else dt.replace(tzinfo=UTC)
-
-    daily_events = sum(1 for e in events if _aware(e.created_at) >= day_ago)
-    weekly_events = sum(1 for e in events if _aware(e.created_at) >= week_ago)
-    monthly_events = sum(1 for e in events if _aware(e.created_at) >= month_ago)
-
-    subject_views: dict[str, int] = defaultdict(int)
-    topic_views: dict[str, int] = defaultdict(int)
-    paper_views: dict[str, int] = defaultdict(int)
-    paper_downloads: dict[str, int] = defaultdict(int)
-
-    for e in events:
-        if not e.entity_id:
-            continue
-        if e.event_type == "subject_view":
-            subject_views[e.entity_id] += 1
-        elif e.event_type == "topic_view":
-            topic_views[e.entity_id] += 1
-        elif e.event_type == "paper_view":
-            paper_views[e.entity_id] += 1
-        elif e.event_type == "paper_download":
-            paper_downloads[e.entity_id] += 1
-
-    top_subjects = [
-        EntityTrafficStat(entity_id=k, views=v)
-        for k, v in sorted(subject_views.items(), key=lambda kv: kv[1], reverse=True)[:10]
-    ]
-    top_topics = [
-        EntityTrafficStat(entity_id=k, views=v)
-        for k, v in sorted(topic_views.items(), key=lambda kv: kv[1], reverse=True)[:10]
-    ]
-
-    all_paper_ids = set(paper_views.keys()) | set(paper_downloads.keys())
-    top_papers = sorted(
-        [
-            EntityTrafficStat(
-                entity_id=pid,
-                views=paper_views.get(pid, 0),
-                downloads=paper_downloads.get(pid, 0),
+    total_page_views = int(
+        db.scalar(
+            select(func.count(AnalyticsEvent.id)).where(
+                AnalyticsEvent.event_type.in_(VIEW_EVENT_TYPES)
             )
-            for pid in all_paper_ids
-        ],
-        key=lambda item: (item.views + item.downloads, item.downloads),
-        reverse=True,
-    )[:10]
+        )
+        or 0
+    )
+
+    daily_events_raw, weekly_events_raw, monthly_events_raw = db.execute(
+        select(
+            func.coalesce(func.sum(case((AnalyticsEvent.created_at >= day_ago, 1), else_=0)), 0),
+            func.coalesce(func.sum(case((AnalyticsEvent.created_at >= week_ago, 1), else_=0)), 0),
+            func.coalesce(func.sum(case((AnalyticsEvent.created_at >= month_ago, 1), else_=0)), 0),
+        )
+    ).one()
+    daily_events = int(daily_events_raw or 0)
+    weekly_events = int(weekly_events_raw or 0)
+    monthly_events = int(monthly_events_raw or 0)
+
+    dialect = db.bind.dialect.name if db.bind is not None else "postgresql"
+    utc_day_expr = (
+        func.date(func.timezone("UTC", AnalyticsEvent.created_at))
+        if dialect == "postgresql"
+        else func.date(AnalyticsEvent.created_at)
+    )
+    visitor_days_subq = (
+        select(
+            AnalyticsEvent.visitor_hash.label("vh"),
+            func.count(func.distinct(utc_day_expr)).label("visit_days"),
+        )
+        .where(AnalyticsEvent.visitor_hash.is_not(None))
+        .group_by(AnalyticsEvent.visitor_hash)
+        .subquery()
+    )
+    est_unique_raw, total_visits_raw, new_vis_raw, ret_vis_raw = db.execute(
+        select(
+            func.count(visitor_days_subq.c.vh),
+            func.coalesce(func.sum(visitor_days_subq.c.visit_days), 0),
+            func.coalesce(
+                func.sum(case((visitor_days_subq.c.visit_days == 1, 1), else_=0)), 0
+            ),
+            func.coalesce(
+                func.sum(case((visitor_days_subq.c.visit_days > 1, 1), else_=0)), 0
+            ),
+        )
+    ).one()
+    estimated_unique_visitors = int(est_unique_raw or 0)
+    total_visits = int(total_visits_raw or 0)
+    new_visitors = int(new_vis_raw or 0)
+    returning_visitors = int(ret_vis_raw or 0)
+
+    subject_rows = db.execute(
+        select(
+            AnalyticsEvent.entity_id,
+            func.count(AnalyticsEvent.id).label("views"),
+        )
+        .where(
+            AnalyticsEvent.event_type == "subject_view",
+            AnalyticsEvent.entity_id.is_not(None),
+        )
+        .group_by(AnalyticsEvent.entity_id)
+        .order_by(func.count(AnalyticsEvent.id).desc())
+        .limit(10)
+    ).all()
+    top_subjects = [
+        EntityTrafficStat(entity_id=entity_id, views=int(views))
+        for entity_id, views in subject_rows
+        if entity_id
+    ]
+
+    topic_rows = db.execute(
+        select(
+            AnalyticsEvent.entity_id,
+            func.count(AnalyticsEvent.id).label("views"),
+        )
+        .where(
+            AnalyticsEvent.event_type == "topic_view",
+            AnalyticsEvent.entity_id.is_not(None),
+        )
+        .group_by(AnalyticsEvent.entity_id)
+        .order_by(func.count(AnalyticsEvent.id).desc())
+        .limit(10)
+    ).all()
+    top_topics = [
+        EntityTrafficStat(entity_id=entity_id, views=int(views))
+        for entity_id, views in topic_rows
+        if entity_id
+    ]
+
+    views_expr = func.coalesce(
+        func.sum(case((AnalyticsEvent.event_type == "paper_view", 1), else_=0)), 0
+    )
+    downloads_expr = func.coalesce(
+        func.sum(case((AnalyticsEvent.event_type == "paper_download", 1), else_=0)), 0
+    )
+    paper_rows = db.execute(
+        select(
+            AnalyticsEvent.entity_id,
+            views_expr.label("views"),
+            downloads_expr.label("downloads"),
+        )
+        .where(
+            AnalyticsEvent.event_type.in_(("paper_view", "paper_download")),
+            AnalyticsEvent.entity_id.is_not(None),
+        )
+        .group_by(AnalyticsEvent.entity_id)
+        .order_by((views_expr + downloads_expr).desc(), downloads_expr.desc())
+        .limit(10)
+    ).all()
+    top_papers = [
+        EntityTrafficStat(
+            entity_id=entity_id,
+            views=int(views or 0),
+            downloads=int(downloads or 0),
+        )
+        for entity_id, views, downloads in paper_rows
+        if entity_id
+    ]
 
     ai_status_rows = db.execute(
         select(

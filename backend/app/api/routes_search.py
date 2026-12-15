@@ -374,12 +374,14 @@ def get_subject_analytics(
 
 @router.get("/api/questions/search", response_model=list[ExplorerQuestionOut])
 def search_published_questions(
-    q: str | None = Query(default=None),
+    q: str | None = Query(default=None, max_length=200),
     branch: str | None = Query(default=None),
     semester: int | None = Query(default=None, ge=1, le=8),
     subject_code: str | None = Query(default=None),
     exam_type: str | None = Query(default=None),
     exam_year: int | None = Query(default=None, ge=1990, le=2100),
+    limit: int = Query(default=50, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
     db: Session = Depends(get_db),
 ) -> list[ExplorerQuestionOut]:
     """Search published extracted questions with optional strict academic filters."""
@@ -397,7 +399,11 @@ def search_published_questions(
             ExtractedQuestion.is_published.is_(True),
             QuestionPaper.is_published.is_(True),
         )
-        .order_by(QuestionPaper.exam_year.desc(), ExtractedQuestion.page_number)
+        .order_by(
+            QuestionPaper.exam_year.desc(),
+            ExtractedQuestion.page_number,
+            ExtractedQuestion.id,
+        )
     )
 
     if q:
@@ -415,7 +421,7 @@ def search_published_questions(
     if exam_year is not None:
         stmt = stmt.where(QuestionPaper.exam_year == exam_year)
 
-    questions = list(db.scalars(stmt).all())
+    questions = list(db.scalars(stmt.limit(limit).offset(offset)).all())
     appeared_map = _build_appeared_papers_map(db, questions)
 
     results: list[ExplorerQuestionOut] = []

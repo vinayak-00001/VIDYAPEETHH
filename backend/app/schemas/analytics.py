@@ -1,4 +1,9 @@
-from pydantic import BaseModel, Field
+import re
+
+from pydantic import BaseModel, Field, field_validator
+
+_ENTITY_TYPE_RE = re.compile(r"^[a-z][a-z0-9_-]{0,31}$", re.ASCII)
+_ENTITY_ID_RE = re.compile(r"^[A-Za-z0-9/_.: -]{1,64}$", re.ASCII)
 
 
 class AnalyticsEventCreate(BaseModel):
@@ -7,6 +12,30 @@ class AnalyticsEventCreate(BaseModel):
     )
     entity_type: str | None = Field(default=None, max_length=32)
     entity_id: str | None = Field(default=None, max_length=64)
+
+    @field_validator("entity_type", mode="before")
+    @classmethod
+    def _validate_entity_type(cls, value: object) -> str | None:
+        if value is None:
+            return None
+        cleaned = str(value).strip().lower()
+        if not cleaned:
+            return None
+        if not _ENTITY_TYPE_RE.fullmatch(cleaned):
+            raise ValueError("Invalid entity_type format.")
+        return cleaned
+
+    @field_validator("entity_id", mode="before")
+    @classmethod
+    def _validate_entity_id(cls, value: object) -> str | None:
+        if value is None:
+            return None
+        cleaned = str(value).strip()
+        if not cleaned:
+            return None
+        if ".." in cleaned or not _ENTITY_ID_RE.fullmatch(cleaned):
+            raise ValueError("Invalid entity_id format.")
+        return cleaned
 
 
 class EntityTrafficStat(BaseModel):
