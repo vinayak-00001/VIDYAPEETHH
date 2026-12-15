@@ -10,14 +10,22 @@ from app.core.database import get_db
 from app.core.security import decode_access_token
 from app.models.academic import AdminUser
 from app.services.ai_providers import AiAnswerProvider, build_ai_provider
-from app.services.storage import LocalDiskStorage, StorageBackend
+from app.services.storage import LocalDiskStorage, StorageBackend, SupabaseStorage
 
 bearer_scheme = HTTPBearer(auto_error=False)
 
 
 def get_storage() -> StorageBackend:
-    """Provide the configured storage backend (local disk for Stage 1)."""
+    """Provide the configured storage backend (local disk for dev/tests or private Supabase buckets)."""
     settings = get_settings()
+    settings.validate_storage_configuration()
+    if settings.storage_backend == "supabase":
+        return SupabaseStorage(
+            supabase_url=settings.supabase_url,
+            service_role_key=settings.supabase_service_role_key,
+            papers_bucket=settings.supabase_papers_bucket,
+            syllabi_bucket=settings.supabase_syllabi_bucket,
+        )
     return LocalDiskStorage(settings.storage_path)
 
 

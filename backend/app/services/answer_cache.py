@@ -1,4 +1,6 @@
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass, field
 import hashlib
 import threading
 import uuid
@@ -16,17 +18,34 @@ from app.models.academic import (
 )
 from app.services.ai_providers import AiAnswerProvider
 
+
+@dataclass
+class _LockEntry:
+    lock: threading.Lock = field(default_factory=threading.Lock)
+    waiters: int = 0
+
+
 _REGISTRY_LOCK = threading.Lock()
-_INFLIGHT_KEY_LOCKS: dict[str, threading.Lock] = {}
+_INFLIGHT_KEY_LOCKS: dict[str, _LockEntry] = {}
 
 
-def _get_lock_for_key(cache_key: str) -> threading.Lock:
+@contextmanager
+def _acquire_key_lock(cache_key: str) -> Iterator[None]:
+    """Serialize concurrent generation for identical cache keys and release idle lock entries."""
     with _REGISTRY_LOCK:
-        lock = _INFLIGHT_KEY_LOCKS.get(cache_key)
-        if lock is None:
-            lock = threading.Lock()
-            _INFLIGHT_KEY_LOCKS[cache_key] = lock
-        return lock
+        entry = _INFLIGHT_KEY_LOCKS.get(cache_key)
+        if entry is None:
+            entry = _LockEntry()
+            _INFLIGHT_KEY_LOCKS[cache_key] = entry
+        entry.waiters += 1
+    try:
+        with entry.lock:
+            yield
+    finally:
+        with _REGISTRY_LOCK:
+            entry.waiters -= 1
+            if entry.waiters <= 0 and _INFLIGHT_KEY_LOCKS.get(cache_key) is entry:
+                del _INFLIGHT_KEY_LOCKS[cache_key]
 
 
 def build_cache_key(
@@ -80,8 +99,7 @@ def get_or_generate_cached_answer(
     if existing is not None:
         return existing, True
 
-    key_lock = _get_lock_for_key(cache_key)
-    with key_lock:
+    with _acquire_key_lock(cache_key):
         # Re-check PostgreSQL after acquiring the lock (handles concurrent requests)
         db.expire_all()
         existing_after_wait = db.scalar(

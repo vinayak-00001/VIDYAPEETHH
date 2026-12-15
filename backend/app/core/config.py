@@ -35,7 +35,15 @@ class Settings(BaseSettings):
     app_env: str = "development"
     database_url: str = Field(default=DEFAULT_DEV_DATABASE_URL, repr=False)
     storage_dir: str = "./uploads"
+    storage_backend: str = "local"
+    supabase_url: str = ""
+    supabase_service_role_key: str = Field(default="", repr=False)
+    supabase_papers_bucket: str = "pyq-papers"
+    supabase_syllabi_bucket: str = "syllabi"
+    supabase_signed_url_expires_seconds: int = 60
     max_pdf_upload_bytes: int = 20 * 1024 * 1024  # 20 MB
+    max_pyq_pdf_pages: int = 30
+    max_syllabus_pdf_pages: int = 100
 
     jwt_secret_key: str = Field(default=DEFAULT_DEV_JWT_SECRET, repr=False)
     jwt_algorithm: str = "HS256"
@@ -77,6 +85,14 @@ class Settings(BaseSettings):
             return "production"
         return normalized or "development"
 
+    @field_validator("storage_backend", mode="before")
+    @classmethod
+    def _normalize_storage_backend(cls, value: object) -> str:
+        normalized = str(value or "local").strip().lower()
+        if normalized not in {"local", "supabase"}:
+            raise ValueError("STORAGE_BACKEND must be either 'local' or 'supabase'.")
+        return normalized
+
     @property
     def is_production(self) -> bool:
         return self.app_env == "production"
@@ -99,8 +115,31 @@ class Settings(BaseSettings):
     def storage_path(self) -> Path:
         return Path(self.storage_dir).resolve()
 
+    def validate_storage_configuration(self) -> None:
+        """Validate external storage configuration when Supabase Storage is selected."""
+        if self.storage_backend != "supabase":
+            return
+        url = (self.supabase_url or "").strip().rstrip("/")
+        if not url.startswith("https://") or len(url) <= len("https://"):
+            raise ValueError(
+                "SUPABASE_URL must be a valid https:// URL when STORAGE_BACKEND=supabase."
+            )
+        if not (self.supabase_service_role_key or "").strip():
+            raise ValueError(
+                "SUPABASE_SERVICE_ROLE_KEY must be configured when STORAGE_BACKEND=supabase."
+            )
+        if not (self.supabase_papers_bucket or "").strip() or not (self.supabase_syllabi_bucket or "").strip():
+            raise ValueError(
+                "SUPABASE_PAPERS_BUCKET and SUPABASE_SYLLABI_BUCKET must be configured when STORAGE_BACKEND=supabase."
+            )
+        if self.supabase_signed_url_expires_seconds < 10 or self.supabase_signed_url_expires_seconds > 3600:
+            raise ValueError(
+                "SUPABASE_SIGNED_URL_EXPIRES_SECONDS must be between 10 and 3600 seconds."
+            )
+
     def validate_production_security(self) -> None:
         """Fail closed when running in production with insecure or local-only settings."""
+        self.validate_storage_configuration()
         if not self.is_production:
             return
 

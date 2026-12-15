@@ -3,7 +3,7 @@ import re
 import uuid
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile, status
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session, selectinload
 
@@ -24,6 +24,7 @@ from app.models.academic import (
 from app.services.pdf_extractor import (
     InvalidImageError,
     OcrUnavailableError,
+    PdfPageLimitExceededError,
     extract_images_and_build_pdf,
     extract_pdf_pages,
 )
@@ -32,7 +33,7 @@ from app.services.semester_syllabus_extractor import (
     parse_multi_subject_syllabus_pages,
     parse_syllabus_modules_from_text,
 )
-from app.services.storage import StorageBackend
+from app.services.storage import StorageBackend, StorageError
 from app.services.vision_extractor import VisionExtractionError, get_vision_extractor
 from app.schemas.academic import (
     ApprovedSemesterSubjectResult,
@@ -454,7 +455,9 @@ async def upload_syllabus_pdf(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Subject not found.")
 
     settings = get_settings()
-    pdf_bytes = await _read_validated_pdf_bytes(file, settings.max_pdf_upload_bytes)
+    pdf_bytes = await _read_validated_pdf_bytes(
+        file, settings.max_pdf_upload_bytes, max_pages=settings.max_syllabus_pdf_pages
+    )
     stored = storage.save_pdf(pdf_bytes, prefix="syllabi")
 
     try:
@@ -463,28 +466,41 @@ async def upload_syllabus_pdf(
         vision_provider = None
 
     try:
-        file_path = storage.get_file_path(stored.storage_key)
-        extraction = extract_pdf_pages(
-            file_path,
-            vision_provider=vision_provider,
-            document_purpose="syllabus",
-        )
+        with storage.open_local_pdf(stored.storage_key) as file_path:
+            extraction = extract_pdf_pages(
+                file_path,
+                vision_provider=vision_provider,
+                document_purpose="syllabus",
+                max_pages=settings.max_syllabus_pdf_pages,
+            )
     except OcrUnavailableError as exc:
         storage.delete(stored.storage_key)
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)
         ) from exc
+    except PdfPageLimitExceededError as exc:
+        storage.delete(stored.storage_key)
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)
+        ) from exc
+    except Exception:
+        storage.delete(stored.storage_key)
+        raise
 
     full_text = "\n".join(p.raw_text for p in extraction.pages if p.raw_text)
-    return _persist_extracted_syllabus(
-        db,
-        subject_id=subject.id,
-        version_label=version_label,
-        effective_year=effective_year,
-        is_active=is_active,
-        storage_key=stored.storage_key,
-        full_text=full_text,
-    )
+    try:
+        return _persist_extracted_syllabus(
+            db,
+            subject_id=subject.id,
+            version_label=version_label,
+            effective_year=effective_year,
+            is_active=is_active,
+            storage_key=stored.storage_key,
+            full_text=full_text,
+        )
+    except Exception:
+        storage.delete(stored.storage_key)
+        raise
 
 
 @router.post(
@@ -589,7 +605,7 @@ def download_syllabus_source_pdf(
     db: Session = Depends(get_db),
     storage: StorageBackend = Depends(get_storage),
     _: AdminUser = Depends(get_current_admin),
-) -> FileResponse:
+) -> Response:
     """Stream the preserved source PDF for an uploaded syllabus version."""
     version = db.scalar(
         select(SyllabusVersion).where(SyllabusVersion.id == syllabus_version_id)
@@ -599,14 +615,28 @@ def download_syllabus_source_pdf(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Stored syllabus PDF not found.",
         )
+
+    headers = {
+        "Content-Disposition": 'inline; filename="syllabus.pdf"',
+        "X-Content-Type-Options": "nosniff",
+        "Cache-Control": "private, no-store",
+    }
     try:
-        file_path = storage.get_file_path(version.source_pdf_storage_key)
+        if hasattr(storage, "get_file_path"):
+            file_path = storage.get_file_path(version.source_pdf_storage_key)
+            return FileResponse(path=file_path, media_type="application/pdf", headers=headers)
+        pdf_bytes = storage.read_bytes(version.source_pdf_storage_key)
+        return Response(content=pdf_bytes, media_type="application/pdf", headers=headers)
     except (FileNotFoundError, ValueError) as exc:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Stored syllabus PDF file is missing.",
         ) from exc
-    return FileResponse(path=file_path, media_type="application/pdf")
+    except StorageError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Stored syllabus PDF service is temporarily unavailable.",
+        ) from exc
 
 
 @router.post(
@@ -646,18 +676,27 @@ async def extract_whole_semester_syllabus(
         vision_provider = None
 
     if is_single_pdf:
-        pdf_bytes = await _read_validated_pdf_bytes(files[0], settings.max_pdf_upload_bytes)
+        pdf_bytes = await _read_validated_pdf_bytes(
+            files[0], settings.max_pdf_upload_bytes, max_pages=settings.max_syllabus_pdf_pages
+        )
         stored = storage.save_pdf(pdf_bytes, prefix="syllabi")
         try:
-            file_path = storage.get_file_path(stored.storage_key)
-            extraction = extract_pdf_pages(
-                file_path,
-                vision_provider=vision_provider,
-                document_purpose="syllabus",
-            )
+            with storage.open_local_pdf(stored.storage_key) as file_path:
+                extraction = extract_pdf_pages(
+                    file_path,
+                    vision_provider=vision_provider,
+                    document_purpose="syllabus",
+                    max_pages=settings.max_syllabus_pdf_pages,
+                )
         except OcrUnavailableError as exc:
             storage.delete(stored.storage_key)
             raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
+        except PdfPageLimitExceededError as exc:
+            storage.delete(stored.storage_key)
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from exc
+        except Exception:
+            storage.delete(stored.storage_key)
+            raise
     else:
         image_payloads = await _read_validated_image_bytes(files, settings.max_pdf_upload_bytes)
         try:

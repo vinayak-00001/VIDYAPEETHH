@@ -1,9 +1,11 @@
+import hashlib
 from pathlib import Path
 import re
 import uuid
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile, status
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, RedirectResponse, Response
+import pymupdf
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session, selectinload
 
@@ -20,7 +22,7 @@ from app.models.academic import (
 )
 from app.schemas.paper import QuestionPaperOut
 from app.services.analytics import record_analytics_event
-from app.services.storage import StorageBackend
+from app.services.storage import StorageBackend, StorageError
 
 router = APIRouter(tags=["papers"])
 
@@ -50,8 +52,12 @@ def _serialize_paper(paper: QuestionPaper) -> QuestionPaperOut:
     )
 
 
-async def _read_validated_pdf_bytes(file: UploadFile, max_bytes: int) -> bytes:
-    """Read uploaded stream safely and verify PDF signature and byte size."""
+async def _read_validated_pdf_bytes(
+    file: UploadFile,
+    max_bytes: int,
+    max_pages: int | None = None,
+) -> bytes:
+    """Read uploaded stream safely and verify PDF signature, PyMuPDF structure, page cap, and byte size."""
     filename = Path(file.filename or "").name
     if not filename.lower().endswith(".pdf"):
         raise HTTPException(
@@ -81,6 +87,30 @@ async def _read_validated_pdf_bytes(file: UploadFile, max_bytes: int) -> bytes:
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Uploaded file is not a valid PDF document (invalid file signature).",
         )
+
+    try:
+        with pymupdf.open(stream=data, filetype="pdf") as doc:
+            if not doc.is_pdf:
+                raise ValueError("Document stream is not a PDF.")
+            if doc.needs_pass:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Password-protected or encrypted PDFs are not supported.",
+                )
+            page_count = len(doc)
+            if max_pages is not None and page_count > max_pages:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                    detail=f"PDF contains {page_count} pages, exceeding the maximum allowed limit of {max_pages} pages.",
+                )
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Uploaded file is not a valid parseable PDF document.",
+        ) from exc
+
     return data
 
 
@@ -106,7 +136,9 @@ async def upload_question_paper(
 ) -> QuestionPaperOut:
     """Validate and store an original MAKAUT question-paper PDF with preserved metadata."""
     settings = get_settings()
-    pdf_bytes = await _read_validated_pdf_bytes(file, settings.max_pdf_upload_bytes)
+    pdf_bytes = await _read_validated_pdf_bytes(
+        file, settings.max_pdf_upload_bytes, max_pages=settings.max_pyq_pdf_pages
+    )
 
     normalized_branch = branch_code.strip().upper()
     branch = db.scalar(select(Branch).where(Branch.code == normalized_branch))
@@ -123,19 +155,19 @@ async def upload_question_paper(
             detail=f"Unknown semester '{semester_number}'.",
         )
 
-    stored = storage.save_pdf(pdf_bytes, prefix="papers")
-
+    sha256_checksum = hashlib.sha256(pdf_bytes).hexdigest()
     duplicate = db.scalar(
         select(QuestionPaper).where(
-            QuestionPaper.sha256_checksum == stored.sha256_checksum
+            QuestionPaper.sha256_checksum == sha256_checksum
         )
     )
     if duplicate:
-        storage.delete(stored.storage_key)
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail=f"This exact PDF has already been uploaded (paper id: {duplicate.id}).",
         )
+
+    stored = storage.save_pdf(pdf_bytes, prefix="papers")
 
     normalized_subject_code = subject_code.strip().upper()
     compact_subject_code = re.sub(r"\s+", "", normalized_subject_code)
@@ -178,7 +210,15 @@ async def upload_question_paper(
         uploaded_by_admin_id=current_admin.id,
     )
     db.add(paper)
-    db.commit()
+    try:
+        db.commit()
+    except Exception:
+        db.rollback()
+        try:
+            storage.delete(stored.storage_key)
+        except Exception:
+            pass
+        raise
 
     created = db.scalar(
         select(QuestionPaper)
@@ -305,13 +345,82 @@ def download_original_paper_pdf(
     db: Session = Depends(get_db),
     storage: StorageBackend = Depends(get_storage),
     current_admin: AdminUser | None = Depends(get_optional_admin),
-) -> FileResponse:
+) -> Response:
     paper = db.scalar(select(QuestionPaper).where(QuestionPaper.id == paper_id))
     if not paper or (not paper.is_published and not current_admin):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Paper not found.")
 
+    settings = get_settings()
+    disposition = "attachment" if download else "inline"
+    response_headers = {
+        "Content-Disposition": f'{disposition}; filename="{paper.original_filename}"',
+        "X-Content-Type-Options": "nosniff",
+    }
+    if not paper.is_published:
+        response_headers["Cache-Control"] = "private, no-store"
+
+    # For published papers on external private storage (Supabase), issue short-lived signed URL after authorization.
+    if paper.is_published:
+        try:
+            signed_url = storage.create_signed_url(
+                paper.storage_key,
+                expires_in=settings.supabase_signed_url_expires_seconds,
+                download_filename=paper.original_filename if download else None,
+            )
+        except (FileNotFoundError, ValueError) as exc:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Stored PDF file is missing.",
+            ) from exc
+        except StorageError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Stored PDF service is temporarily unavailable.",
+            ) from exc
+
+        if signed_url:
+            if not current_admin and download:
+                record_analytics_event(
+                    db=db,
+                    request=request,
+                    event_type="paper_download",
+                    entity_type="question_paper",
+                    entity_id=str(paper.id),
+                )
+            return RedirectResponse(
+                url=signed_url,
+                status_code=status.HTTP_307_TEMPORARY_REDIRECT,
+                headers={"Cache-Control": "private, no-store"},
+            )
+
     try:
-        file_path = storage.get_file_path(paper.storage_key)
+        if hasattr(storage, "get_file_path"):
+            file_path = storage.get_file_path(paper.storage_key)
+        else:
+            file_path = None
+    except (FileNotFoundError, ValueError) as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Stored PDF file is missing.",
+        ) from exc
+
+    if file_path is not None:
+        if not current_admin and download:
+            record_analytics_event(
+                db=db,
+                request=request,
+                event_type="paper_download",
+                entity_type="question_paper",
+                entity_id=str(paper.id),
+            )
+        return FileResponse(
+            path=file_path,
+            media_type="application/pdf",
+            headers=response_headers,
+        )
+
+    try:
+        pdf_bytes = storage.read_bytes(paper.storage_key)
     except (FileNotFoundError, ValueError) as exc:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -326,12 +435,8 @@ def download_original_paper_pdf(
             entity_type="question_paper",
             entity_id=str(paper.id),
         )
-
-    disposition = "attachment" if download else "inline"
-    return FileResponse(
-        path=file_path,
+    return Response(
+        content=pdf_bytes,
         media_type="application/pdf",
-        headers={
-            "Content-Disposition": f'{disposition}; filename="{paper.original_filename}"'
-        },
+        headers=response_headers,
     )

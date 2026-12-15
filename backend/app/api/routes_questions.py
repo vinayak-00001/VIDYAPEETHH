@@ -5,6 +5,7 @@ from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_admin, get_optional_admin, get_storage
+from app.core.config import get_settings
 from app.core.database import get_db
 from app.models.academic import (
     AdminUser,
@@ -20,6 +21,7 @@ from app.schemas.paper import (
 from app.services.pdf_extractor import (
     ExtractedPageText,
     OcrUnavailableError,
+    PdfPageLimitExceededError,
     extract_pdf_pages,
 )
 from app.services.question_parser import parse_questions_from_pages
@@ -56,13 +58,11 @@ def extract_paper_questions(
     if not paper:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Paper not found.")
 
-    try:
-        pdf_path = storage.get_file_path(paper.storage_key)
-    except (FileNotFoundError, ValueError) as exc:
+    if not storage.exists(paper.storage_key):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Stored PDF file is missing.",
-        ) from exc
+        )
 
     existing_questions = list(
         db.scalars(
@@ -132,13 +132,28 @@ def extract_paper_questions(
     except Exception:
         vision_provider = None
 
+    settings = get_settings()
     try:
-        extraction = extract_pdf_pages(
-            pdf_path,
-            vision_provider=vision_provider,
-            cached_pages=cached_by_page,
-            reprocess_pages=reprocess_set,
-        )
+        with storage.open_local_pdf(paper.storage_key) as pdf_path:
+            extraction = extract_pdf_pages(
+                pdf_path,
+                vision_provider=vision_provider,
+                cached_pages=cached_by_page,
+                reprocess_pages=reprocess_set,
+                max_pages=settings.max_pyq_pdf_pages,
+            )
+    except (FileNotFoundError, ValueError) as exc:
+        paper.extraction_status = "failed"
+        db.commit()
+        if isinstance(exc, PdfPageLimitExceededError):
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail=str(exc),
+            ) from exc
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Stored PDF file is missing.",
+        ) from exc
     except OcrUnavailableError as exc:
         paper.extraction_status = "failed"
         db.commit()

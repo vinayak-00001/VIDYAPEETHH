@@ -23,6 +23,10 @@ class InvalidImageError(ValueError):
     """Raised when an uploaded image screenshot cannot be safely decoded."""
 
 
+class PdfPageLimitExceededError(ValueError):
+    """Raised when a PDF exceeds the maximum allowed page count before OCR."""
+
+
 @dataclass(frozen=True)
 class ExtractedPageText:
     page_number: int
@@ -163,6 +167,7 @@ def extract_pdf_pages(
     cached_pages: dict[int, ExtractedPageText] | None = None,
     reprocess_pages: set[int] | None = None,
     document_purpose: str = "pyq",
+    max_pages: int | None = None,
 ) -> PdfExtractionResult:
     """Classify pages and extract via PyMuPDF (digital) or Vision AI / OpenCV+Tesseract (scanned)."""
     pages: list[ExtractedPageText] = []
@@ -170,7 +175,13 @@ def extract_pdf_pages(
     reprocess_set = reprocess_pages or set()
 
     with pymupdf.open(pdf_path) as doc:
+        if doc.needs_pass:
+            raise ValueError("Password-protected or encrypted PDFs are not supported.")
         page_count = len(doc)
+        if max_pages is not None and page_count > max_pages:
+            raise PdfPageLimitExceededError(
+                f"PDF contains {page_count} pages, exceeding the maximum limit of {max_pages} pages."
+            )
         for idx in range(page_count):
             page_num = idx + 1
             if page_num in cached_lookup and page_num not in reprocess_set:
