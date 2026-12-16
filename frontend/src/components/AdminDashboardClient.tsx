@@ -67,6 +67,27 @@ function inferYearFromFilename(filename: string): string {
 
 const ACCEPTED_SYLLABUS_TYPES =
   "application/pdf,.pdf,image/png,image/jpeg,image/webp,.png,.jpg,.jpeg,.webp";
+const MAX_UPLOAD_BYTES = 20 * 1024 * 1024; // Matches backend MAX_PDF_UPLOAD_BYTES (20 MB)
+
+function validateUploadByteSize(
+  files: File[],
+  options: { cumulative?: boolean } = {}
+): string | null {
+  for (const file of files) {
+    if (file.size > MAX_UPLOAD_BYTES) {
+      const sizeMb = (file.size / (1024 * 1024)).toFixed(1);
+      return `File "${file.name}" (${sizeMb} MB) exceeds the 20 MB upload limit.`;
+    }
+  }
+  if (options.cumulative && files.length > 1) {
+    const total = files.reduce((sum, f) => sum + f.size, 0);
+    if (total > MAX_UPLOAD_BYTES) {
+      const totalMb = (total / (1024 * 1024)).toFixed(1);
+      return `Selected files total ${totalMb} MB, exceeding the 20 MB upload limit.`;
+    }
+  }
+  return null;
+}
 
 function isPdfFile(file: File): boolean {
   return (
@@ -428,7 +449,22 @@ export function AdminDashboardClient() {
 
   function handleAddFilesToBatch(fileList: FileList | null) {
     if (!fileList || fileList.length === 0) return;
-    const newItems: BatchPaperQueueItem[] = Array.from(fileList).map(
+    const incoming = Array.from(fileList);
+    const oversizedErrors: string[] = [];
+    const acceptedFiles: File[] = [];
+    for (const file of incoming) {
+      const sizeErr = validateUploadByteSize([file]);
+      if (sizeErr) {
+        oversizedErrors.push(sizeErr);
+      } else {
+        acceptedFiles.push(file);
+      }
+    }
+    if (oversizedErrors.length > 0) {
+      setErrorMessage(oversizedErrors.join(" "));
+    }
+    if (acceptedFiles.length === 0) return;
+    const newItems: BatchPaperQueueItem[] = acceptedFiles.map(
       (file, idx) => ({
         localId: `${Date.now()}-${idx}-${file.name}`,
         file,
@@ -574,6 +610,10 @@ export function AdminDashboardClient() {
     }
     if (allPdf && files.length > 1) {
       throw new Error("Select a single syllabus PDF at a time (or select multiple screenshot images).");
+    }
+    const sizeErr = validateUploadByteSize(files, { cumulative: allImg });
+    if (sizeErr) {
+      throw new Error(sizeErr);
     }
 
     const sylForm = new FormData();
@@ -979,6 +1019,11 @@ export function AdminDashboardClient() {
     }
     if (allPdf && filesToUpload.length > 1) {
       setErrorMessage("Upload a single whole-semester PDF at a time.");
+      return;
+    }
+    const sizeErr = validateUploadByteSize(filesToUpload, { cumulative: allImg });
+    if (sizeErr) {
+      setErrorMessage(sizeErr);
       return;
     }
 
