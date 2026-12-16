@@ -3,6 +3,7 @@ import { Inter } from "next/font/google";
 import { Suspense } from "react";
 import "./globals.css";
 import { TopNavBar } from "@/components/TopNavBar";
+import { ServerWakeupBanner } from "@/components/ServerWakeupBanner";
 
 const inter = Inter({
   variable: "--font-inter",
@@ -35,6 +36,7 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
         <Suspense fallback={<TopNavBarFallback />}>
           <TopNavBar />
         </Suspense>
+        <ServerWakeupBanner />
         {children}
       </body>
     </html>

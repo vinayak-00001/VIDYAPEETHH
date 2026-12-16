@@ -285,6 +285,54 @@ export class ApiRequestError extends Error {
   }
 }
 
+const RETRYABLE_WAKEUP_STATUSES = new Set([502, 503, 504]);
+const COLD_START_BACKOFF_MS = [2000, 5000, 10000] as const;
+
+type WakeupListener = (waking: boolean) => void;
+const wakeupListeners = new Set<WakeupListener>();
+let activeWakeupCount = 0;
+
+export function subscribeServerWakeup(listener: WakeupListener): () => void {
+  wakeupListeners.add(listener);
+  listener(activeWakeupCount > 0);
+  return () => {
+    wakeupListeners.delete(listener);
+  };
+}
+
+function adjustWakeupCount(delta: number) {
+  const prev = activeWakeupCount > 0;
+  activeWakeupCount = Math.max(0, activeWakeupCount + delta);
+  const next = activeWakeupCount > 0;
+  if (prev !== next) {
+    for (const listener of wakeupListeners) {
+      listener(next);
+    }
+  }
+}
+
+function sleepWithAbort(ms: number, signal?: AbortSignal | null): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(signal.reason ?? new DOMException("Aborted", "AbortError"));
+      return;
+    }
+    const timer = setTimeout(() => {
+      if (signal && onAbort) signal.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    const onAbort = signal
+      ? () => {
+          clearTimeout(timer);
+          reject(signal.reason ?? new DOMException("Aborted", "AbortError"));
+        }
+      : null;
+    if (signal && onAbort) {
+      signal.addEventListener("abort", onAbort, { once: true });
+    }
+  });
+}
+
 export async function apiFetch<T>(
   path: string,
   options: RequestInit & { token?: string | null } = {}
@@ -298,11 +346,51 @@ export async function apiFetch<T>(
     mergedHeaders.set("Content-Type", "application/json");
   }
 
-  const res = await fetch(`${getApiBaseUrl()}${path}`, {
-    ...rest,
-    headers: mergedHeaders,
-    credentials: "include",
-  });
+  const method = (rest.method ?? "GET").toUpperCase();
+  const isIdempotent = method === "GET" || method === "HEAD";
+  const maxRetries = isIdempotent ? COLD_START_BACKOFF_MS.length : 0;
+
+  let res: Response | null = null;
+  let notifiedWakeup = false;
+  try {
+    for (let attempt = 0; attempt <= maxRetries; attempt++) {
+      try {
+        res = await fetch(`${getApiBaseUrl()}${path}`, {
+          ...rest,
+          headers: mergedHeaders,
+          credentials: "include",
+        });
+      } catch (err) {
+        if (rest.signal?.aborted || !isIdempotent || attempt >= maxRetries) {
+          throw err;
+        }
+        if (!notifiedWakeup) {
+          notifiedWakeup = true;
+          adjustWakeupCount(1);
+        }
+        await sleepWithAbort(COLD_START_BACKOFF_MS[attempt], rest.signal);
+        continue;
+      }
+
+      if (RETRYABLE_WAKEUP_STATUSES.has(res.status) && isIdempotent && attempt < maxRetries) {
+        if (!notifiedWakeup) {
+          notifiedWakeup = true;
+          adjustWakeupCount(1);
+        }
+        await sleepWithAbort(COLD_START_BACKOFF_MS[attempt], rest.signal);
+        continue;
+      }
+      break;
+    }
+  } finally {
+    if (notifiedWakeup) {
+      adjustWakeupCount(-1);
+    }
+  }
+
+  if (!res) {
+    throw new Error("Request did not receive a response.");
+  }
 
   if (!res.ok) {
     let message = `Request failed (${res.status})`;
