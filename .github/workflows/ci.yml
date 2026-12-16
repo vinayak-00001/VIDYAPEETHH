@@ -76,13 +76,6 @@ jobs:
         working-directory: frontend
         run: npm ci
 
-      - name: Lint and TypeScript check
-        working-directory: frontend
-        run: |
-          npm run lint
-          npx next typegen
-          npx tsc --noEmit
-
       - name: Verify build fails without BACKEND_URL
         working-directory: frontend
         run: |
@@ -91,11 +84,15 @@ jobs:
             exit 1
           fi
 
-      - name: Production build with dummy BACKEND_URL
+      - name: Lint, typegen, TypeScript check, and production build
         working-directory: frontend
         env:
           BACKEND_URL: https://ci-dummy-backend.example.com
-        run: npm run build
+        run: |
+          npm run lint
+          npx next typegen
+          npx tsc --noEmit
+          npm run build
 
   security-and-lint:
     runs-on: ubuntu-latest
