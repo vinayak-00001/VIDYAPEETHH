@@ -1,0 +1,31 @@
+name: Post-Deploy Smoke Test
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  smoke-test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Validate deployment variables
+        env:
+          RENDER_URL: ${{ vars.RENDER_URL }}
+          VERCEL_URL: ${{ vars.VERCEL_URL }}
+        run: |
+          if [[ -z "$RENDER_URL" || -z "$VERCEL_URL" ]]; then
+            echo "ERROR: Repository variables RENDER_URL and VERCEL_URL must be configured." >&2
+            exit 1
+          fi
+
+      - name: Run live smoke tests
+        env:
+          RENDER_URL: ${{ vars.RENDER_URL }}
+          VERCEL_URL: ${{ vars.VERCEL_URL }}
+          SUPABASE_URL: ${{ vars.SUPABASE_URL }}
+        run: bash scripts/deploy/smoke-test.sh

@@ -1,0 +1,55 @@
+services:
+  - type: web
+    name: vidyapeethh-staging-api
+    runtime: python
+    plan: free
+    region: singapore
+    branch: main
+    rootDir: backend
+    autoDeploy: true
+    buildCommand: pip install -r requirements.lock
+    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT --workers 1
+    healthCheckPath: /health
+    envVars:
+      - key: DATABASE_URL
+        sync: false
+      - key: JWT_SECRET_KEY
+        sync: false
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_SERVICE_ROLE_KEY
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: CORS_ORIGINS
+        sync: false
+      - key: ALLOWED_HOSTS
+        sync: false
+      - key: APP_ENV
+        value: production
+      - key: DEBUG
+        value: "false"
+      - key: OCR_ENABLED
+        value: "false"
+      - key: WEB_CONCURRENCY
+        value: "1"
+      - key: PYTHON_VERSION
+        value: "3.12.7"
+      - key: STORAGE_BACKEND
+        value: supabase
+      - key: SUPABASE_PAPERS_BUCKET
+        value: pyq-papers
+      - key: SUPABASE_SYLLABI_BUCKET
+        value: syllabi
+      - key: SUPABASE_SIGNED_URL_EXPIRES_SECONDS
+        value: "60"
+      - key: AI_PROVIDER
+        value: gemini
+      - key: VISION_AI_PROVIDER
+        value: auto
+      - key: GEMINI_MODEL
+        value: gemini-3.5-flash-lite
+      - key: GEMINI_VISION_MODEL
+        value: gemini-3.5-flash-lite
+      - key: TRUST_PROXY_HEADERS
+        value: "true"
