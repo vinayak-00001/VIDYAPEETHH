@@ -11,14 +11,21 @@ export function getApiBaseUrl(): string {
     if (process.env.NODE_ENV !== "production" || isLocalHost) {
       return `${window.location.protocol}//${host}:8000`;
     }
-    throw new Error(
-      "NEXT_PUBLIC_API_URL must be explicitly configured for production deployments."
-    );
+    // In production on Vercel, use relative paths so requests go through the Next.js /api/* proxy
+    return "";
+  }
+
+  const serverConfigured = (
+    process.env.BACKEND_URL ||
+    process.env.API_INTERNAL_URL
+  )?.trim();
+  if (serverConfigured) {
+    return serverConfigured.replace(/\/+$/, "");
   }
 
   if (process.env.NODE_ENV === "production" && process.env.VERCEL === "1") {
     throw new Error(
-      "NEXT_PUBLIC_API_URL must be explicitly configured on Vercel."
+      "BACKEND_URL, API_INTERNAL_URL, or NEXT_PUBLIC_API_URL must be configured on Vercel."
     );
   }
   return "http://localhost:8000";

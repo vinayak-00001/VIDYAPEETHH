@@ -14,7 +14,9 @@ if config.config_file_name is not None:
 
 settings = get_settings()
 if not config.get_main_option("sqlalchemy.url"):
-    config.set_main_option("sqlalchemy.url", settings.database_url)
+    # Escape percent signs for ConfigParser interpolation
+    db_url = settings.database_url.replace("%", "%%")
+    config.set_main_option("sqlalchemy.url", db_url)
 
 target_metadata = Base.metadata
 

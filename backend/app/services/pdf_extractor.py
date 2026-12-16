@@ -1,5 +1,6 @@
 from dataclasses import dataclass
 import io
+import logging
 from pathlib import Path
 import re
 
@@ -9,7 +10,10 @@ from PIL import Image, ImageOps, UnidentifiedImageError
 import pymupdf
 import pytesseract
 
+from app.core.config import get_settings
 from app.services.vision_extractor import VisionExtractionError, VisionExtractionProvider
+
+logger = logging.getLogger("vidyapeethh.pdf_extractor")
 
 ALLOWED_IMAGE_PIL_FORMATS = {"PNG", "JPEG", "WEBP"}
 MAX_IMAGE_PIXELS = 25_000_000
@@ -246,6 +250,23 @@ def extract_pdf_pages(
                 except VisionExtractionError:
                     pass  # Fall back gracefully to local OpenCV + Tesseract OCR
 
+            if not get_settings().ocr_enabled:
+                logger.warning(
+                    "Skipping local Tesseract OCR on page %d because OCR_ENABLED is false.",
+                    page_num,
+                )
+                pages.append(
+                    ExtractedPageText(
+                        page_number=page_num,
+                        raw_text="",
+                        used_ocr=False,
+                        ocr_confidence=None,
+                        page_classification="scanned",
+                        extraction_method="skipped_ocr_disabled",
+                    )
+                )
+                continue
+
             ocr_rgb = _pixmap_to_rgb(page, ocr_dpi)
             processed = preprocess_scanned_image(ocr_rgb)
             ocr_text, ocr_conf = _run_tesseract_with_confidence(processed)
@@ -340,6 +361,15 @@ def extract_images_and_build_pdf(
                     continue
             except VisionExtractionError:
                 pass  # Fall back gracefully to local OpenCV + Tesseract OCR
+
+        if not get_settings().ocr_enabled:
+            logger.warning(
+                "Skipping local Tesseract OCR on screenshot %d because OCR_ENABLED is false.",
+                idx,
+            )
+            raise OcrUnavailableError(
+                "Local Tesseract OCR is disabled and Vision AI could not extract text."
+            )
 
         rgb_arr = np.asarray(rgb_pil, dtype=np.uint8)
         processed = preprocess_screenshot_image(rgb_arr)

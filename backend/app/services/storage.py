@@ -172,10 +172,11 @@ class SupabaseStorage:
         self._http_transport = http_transport
 
     def _auth_headers(self, extra: dict[str, str] | None = None) -> dict[str, str]:
-        headers = {
-            "apikey": self._service_role_key,
-            "Authorization": f"Bearer {self._service_role_key}",
-        }
+        headers = {"apikey": self._service_role_key}
+        # Legacy JWT service-role keys start with "eyJ" (base64-encoded JWT header).
+        # New sb_secret_... keys are opaque secrets and must NOT be sent as Bearer tokens.
+        if self._service_role_key.startswith("eyJ"):
+            headers["Authorization"] = f"Bearer {self._service_role_key}"
         if extra:
             headers.update(extra)
         return headers

@@ -56,8 +56,17 @@ class _InMemorySupabaseTransport(httpx.BaseTransport):
         self.objects: dict[tuple[str, str], bytes] = {}
         self.signed_calls: list[tuple[str, str, int]] = []
 
+    def _check_auth(self, request: httpx.Request) -> bool:
+        """Check authentication for both legacy JWT and new sb_secret_... key formats."""
+        # Legacy JWT keys (start with "eyJ") use Authorization: Bearer header
+        if self.expected_key.startswith("eyJ"):
+            return request.headers.get("authorization") == f"Bearer {self.expected_key}"
+        # New sb_secret_... keys use only apikey header
+        else:
+            return request.headers.get("apikey") == self.expected_key
+
     def handle_request(self, request: httpx.Request) -> httpx.Response:
-        if request.headers.get("authorization") != f"Bearer {self.expected_key}":
+        if not self._check_auth(request):
             return httpx.Response(401, json={"error": "Unauthorized"})
 
         path = request.url.path

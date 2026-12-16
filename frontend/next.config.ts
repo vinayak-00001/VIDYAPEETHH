@@ -55,11 +55,23 @@ const nextConfig: NextConfig = {
       },
     },
   },
+  async rewrites() {
+    const backendUrl = process.env.BACKEND_URL?.trim().replace(/\/+$/, "");
+    if (!backendUrl) {
+      return [];
+    }
+    return [
+      {
+        source: "/api/:path*",
+        destination: `${backendUrl}/api/:path*`,
+      },
+    ];
+  },
   async headers() {
     const csp = buildContentSecurityPolicy();
     return [
       {
-        source: "/(.*)",
+        source: "/((?!api/papers/[^/]+/pdf).*)",
         headers: [
           { key: "Content-Security-Policy", value: csp },
           { key: "X-Content-Type-Options", value: "nosniff" },

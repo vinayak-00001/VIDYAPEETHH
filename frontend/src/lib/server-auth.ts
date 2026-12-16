@@ -4,14 +4,13 @@ export const ADMIN_SESSION_COOKIE = "vidyapeethh_admin_session";
 export const ADMIN_SESSION_MAX_AGE_SECONDS = 60 * 60 * 8;
 
 export function getBackendBaseUrl(): string {
-  const configured =
-    process.env.API_INTERNAL_URL || process.env.NEXT_PUBLIC_API_URL;
+  const configured = process.env.BACKEND_URL || process.env.API_INTERNAL_URL || process.env.NEXT_PUBLIC_API_URL;
   if (configured && configured.trim()) {
     return configured.trim().replace(/\/$/, "");
   }
   if (process.env.NODE_ENV === "production" && process.env.VERCEL === "1") {
     throw new Error(
-      "API_INTERNAL_URL or NEXT_PUBLIC_API_URL must be configured on Vercel production."
+      "BACKEND_URL or API_INTERNAL_URL or NEXT_PUBLIC_API_URL must be configured on Vercel production."
     );
   }
   return "http://127.0.0.1:8000";

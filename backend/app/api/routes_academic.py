@@ -8,7 +8,7 @@ from fastapi.responses import FileResponse, Response
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session, selectinload
 
-from app.api.deps import get_current_admin, get_storage
+from app.api.deps import get_current_admin, get_optional_admin, get_storage
 from app.api.routes_papers import _read_validated_pdf_bytes
 from app.core.config import get_settings
 from app.core.database import get_db
@@ -315,17 +315,32 @@ def create_syllabus_version(
     )
 
 
+def _serialize_syllabus_version(
+    sv: SyllabusVersion, *, include_storage_key: bool = True
+) -> SyllabusVersionOut:
+    return SyllabusVersionOut(
+        id=sv.id,
+        subject_id=sv.subject_id,
+        version_label=sv.version_label,
+        effective_year=sv.effective_year,
+        is_active=sv.is_active,
+        source_pdf_storage_key=sv.source_pdf_storage_key if include_storage_key else None,
+        topics=sv.topics,
+    )
+
+
 @router.get("/api/subjects/{code}/syllabi", response_model=list[SyllabusVersionOut])
 def list_subject_syllabi(
     code: str,
     db: Session = Depends(get_db),
-) -> list[SyllabusVersion]:
+    current_admin: AdminUser | None = Depends(get_optional_admin),
+) -> list[SyllabusVersionOut]:
     """List syllabus versions and module topics for a subject."""
     subject = db.scalar(select(Subject).where(Subject.official_code == code.strip().upper()))
     if not subject:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Subject not found.")
 
-    return list(
+    versions = list(
         db.scalars(
             select(SyllabusVersion)
             .options(selectinload(SyllabusVersion.topics))
@@ -333,6 +348,10 @@ def list_subject_syllabi(
             .order_by(SyllabusVersion.created_at.desc())
         ).all()
     )
+    return [
+        _serialize_syllabus_version(v, include_storage_key=(current_admin is not None))
+        for v in versions
+    ]
 
 
 ALLOWED_SYLLABUS_IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp"}

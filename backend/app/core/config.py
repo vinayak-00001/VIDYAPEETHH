@@ -77,6 +77,7 @@ class Settings(BaseSettings):
     # Hybrid document extraction setting ('auto' enables Gemini Vision when GEMINI_API_KEY is set, else Tesseract fallback)
     vision_ai_provider: str = "auto"
     gemini_vision_model: str = "gemini-3.5-flash-lite"
+    ocr_enabled: bool = True
 
     @field_validator("app_env", mode="before")
     @classmethod

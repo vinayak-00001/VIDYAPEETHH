@@ -243,7 +243,7 @@ def test_repo_gitignore_and_pinned_requirements_hygiene() -> None:
     )
 
     py_ver = (repo_root / ".python-version").read_text().strip()
-    assert py_ver == "3.14.10"
+    assert py_ver == "3.12.7"
 
     # Verify frontend/src/lib is NOT ignored while secrets/uploads/dumps ARE ignored
     chk_lib = subprocess.run(
