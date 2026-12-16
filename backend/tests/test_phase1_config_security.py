@@ -26,10 +26,12 @@ def _make_prod_settings(**overrides) -> Settings:
     return Settings(**params)
 
 
-def test_development_defaults_remain_compatible() -> None:
+def test_development_defaults_remain_compatible(monkeypatch) -> None:
+    monkeypatch.delenv("OCR_ENABLED", raising=False)
     cfg = Settings(_env_file=None)
     assert cfg.app_env == "development"
     assert cfg.is_production is False
+    assert cfg.ocr_enabled is False
     assert cfg.database_url == DEFAULT_DEV_DATABASE_URL
     assert cfg.jwt_secret_key == DEFAULT_DEV_JWT_SECRET
     assert cfg.cors_origin_list == ["http://localhost:3000", "http://127.0.0.1:3000"]

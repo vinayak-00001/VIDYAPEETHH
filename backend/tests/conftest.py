@@ -21,6 +21,7 @@ from app.services.storage import LocalDiskStorage
 # Isolate test suite from developer .env external API keys so pytest runs offline deterministically
 os.environ["VISION_AI_PROVIDER"] = "none"
 os.environ["GEMINI_API_KEY"] = ""
+os.environ["OCR_ENABLED"] = "true"
 get_settings.cache_clear()
 
 TEST_DATABASE_URL = os.getenv(
