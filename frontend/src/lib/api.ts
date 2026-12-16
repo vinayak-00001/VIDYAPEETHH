@@ -1,34 +1,18 @@
 export function getApiBaseUrl(): string {
-  const configured = process.env.NEXT_PUBLIC_API_URL?.trim();
-  if (configured) {
-    return configured.replace(/\/$/, "");
-  }
-
   if (typeof window !== "undefined") {
-    const host = window.location.hostname;
-    const isLocalHost =
-      host === "localhost" || host === "127.0.0.1" || host === "::1";
-    if (process.env.NODE_ENV !== "production" || isLocalHost) {
-      return `${window.location.protocol}//${host}:8000`;
-    }
-    // In production on Vercel, use relative paths so requests go through the Next.js /api/* proxy
+    // Browser code always uses relative /api/... routes proxied by Next.js
     return "";
   }
 
-  const serverConfigured = (
-    process.env.BACKEND_URL ||
-    process.env.API_INTERNAL_URL
-  )?.trim();
-  if (serverConfigured) {
-    return serverConfigured.replace(/\/+$/, "");
+  const configured = process.env.BACKEND_URL?.trim().replace(/\/+$/, "");
+  if (configured) {
+    return configured;
   }
 
-  if (process.env.NODE_ENV === "production" && process.env.VERCEL === "1") {
-    throw new Error(
-      "BACKEND_URL, API_INTERNAL_URL, or NEXT_PUBLIC_API_URL must be configured on Vercel."
-    );
+  if (process.env.NODE_ENV === "production") {
+    throw new Error("BACKEND_URL must be configured in production.");
   }
-  return "http://localhost:8000";
+  return "http://127.0.0.1:8000";
 }
 
 export interface ApiBranch {

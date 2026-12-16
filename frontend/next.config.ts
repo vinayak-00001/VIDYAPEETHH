@@ -1,32 +1,25 @@
 import path from "path";
 import type { NextConfig } from "next";
 
-function buildContentSecurityPolicy(): string {
-  const configuredApi = (process.env.NEXT_PUBLIC_API_URL || "").trim();
-  let apiOrigin = "";
-  if (configuredApi) {
-    try {
-      apiOrigin = new URL(configuredApi).origin;
-    } catch {
-      apiOrigin = "";
-    }
+function resolveBackendUrl(): string {
+  const configured = process.env.BACKEND_URL?.trim().replace(/\/+$/, "");
+  if (configured) {
+    return configured;
   }
+  if (process.env.NODE_ENV === "production") {
+    throw new Error(
+      "BACKEND_URL environment variable must be configured for production builds."
+    );
+  }
+  return "http://127.0.0.1:8000";
+}
+
+function buildContentSecurityPolicy(): string {
   const isDev = process.env.NODE_ENV === "development";
-  const devOrigins = isDev
-    ? ["http://localhost:8000", "http://127.0.0.1:8000"]
-    : [];
 
   const scriptSrc = isDev
     ? "script-src 'self' 'unsafe-inline' 'unsafe-eval'"
     : "script-src 'self' 'unsafe-inline'";
-
-  const connectTargets = Array.from(
-    new Set(["'self'", ...devOrigins, ...(apiOrigin ? [apiOrigin] : []), "https://*.supabase.co"])
-  ).join(" ");
-
-  const frameTargets = Array.from(
-    new Set(["'self'", "blob:", ...devOrigins, ...(apiOrigin ? [apiOrigin] : []), "https://*.supabase.co"])
-  ).join(" ");
 
   return [
     "default-src 'self'",
@@ -34,8 +27,8 @@ function buildContentSecurityPolicy(): string {
     "style-src 'self' 'unsafe-inline'",
     "img-src 'self' data: blob:",
     "font-src 'self' data:",
-    `connect-src ${connectTargets}`,
-    `frame-src ${frameTargets}`,
+    "connect-src 'self' https://*.supabase.co",
+    "frame-src 'self' blob: https://*.supabase.co",
     "object-src 'self' blob:",
     "base-uri 'self'",
     "form-action 'self'",
@@ -56,10 +49,7 @@ const nextConfig: NextConfig = {
     },
   },
   async rewrites() {
-    const backendUrl = process.env.BACKEND_URL?.trim().replace(/\/+$/, "");
-    if (!backendUrl) {
-      return [];
-    }
+    const backendUrl = resolveBackendUrl();
     return [
       {
         source: "/api/:path*",
