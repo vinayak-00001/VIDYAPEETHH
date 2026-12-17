@@ -405,10 +405,10 @@ export function SubjectExplorerClient({
               </p>
               <p className="text-body-sm text-on-surface-variant mt-1">
                 {selectedModuleId !== "all"
-                  ? "No verified module mappings exist for this unit yet. View all subject questions or review topic mappings in Admin."
+                  ? "No verified module mappings exist for this unit yet. View all subject questions to browse available PYQs."
                   : viewMode === "strict"
                     ? "This subject may have published papers under a related branch or semester."
-                    : "Upload, extract, review, and publish question papers in the Admin Dashboard to populate this subject."}
+                    : "No published question papers are available for this subject yet."}
               </p>
               <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
                 {selectedModuleId !== "all" && (

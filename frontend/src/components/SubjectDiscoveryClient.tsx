@@ -487,19 +487,9 @@ export function SubjectDiscoveryClient() {
             </p>
             <p className="text-body-sm text-on-surface-variant">
               {subjects.length === 0
-                ? "Open the Admin Dashboard to add MAKAUT subjects, upload syllabi, and publish real question papers."
+                ? "Check back soon — MAKAUT subjects, syllabi, and question papers are being added."
                 : "Try clearing your filters or switching back to Topic Discovery."}
             </p>
-            {subjects.length === 0 && (
-              <div className="pt-2">
-                <Link
-                  href="/admin"
-                  className="inline-flex items-center px-4 py-2 rounded-xl bg-primary-container text-on-primary text-label-md hover:bg-primary transition-colors"
-                >
-                  Open Admin Dashboard
-                </Link>
-              </div>
-            )}
           </div>
         )}
       </section>

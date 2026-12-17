@@ -465,7 +465,7 @@ export function PaperViewerClient({ paperId }: PaperViewerClientProps) {
                 </p>
                 <p className="text-body-sm text-on-surface-variant mt-1">
                   {questions.length === 0
-                    ? "Extract and publish questions for this paper in the Admin Dashboard."
+                    ? "Extracted questions for this paper are not published yet. You can still view or download the original PDF."
                     : "Try searching for a different keyword or question number."}
                 </p>
               </div>

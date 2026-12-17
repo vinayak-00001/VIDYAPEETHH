@@ -252,19 +252,9 @@ export function PapersDirectoryClient() {
             </p>
             <p className="text-body-sm text-on-surface-variant">
               {papers.length === 0
-                ? "Upload and publish real MAKAUT question papers from the Admin Dashboard."
+                ? "Published MAKAUT question papers will appear here once added."
                 : "Clear one or more filters to view stored MAKAUT papers."}
             </p>
-            {papers.length === 0 && (
-              <div className="pt-2">
-                <Link
-                  href="/admin"
-                  className="inline-flex items-center px-4 py-2 rounded-xl bg-primary-container text-on-primary text-label-md hover:bg-primary transition-colors"
-                >
-                  Open Admin Dashboard
-                </Link>
-              </div>
-            )}
           </div>
         ) : (
           <div className="bg-surface-container-lowest border border-outline-variant rounded-xl divide-y divide-outline-variant overflow-hidden">
