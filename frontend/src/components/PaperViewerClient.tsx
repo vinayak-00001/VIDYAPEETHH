@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import Link from "next/link";
 import {
   Download,
@@ -20,12 +20,30 @@ import {
   type ApiExtractedQuestion,
   type ApiPaper,
 } from "@/lib/api";
+import { PdfCanvasViewer } from "@/components/PdfCanvasViewer";
+
+function subscribeNoop() {
+  return () => {};
+}
+
+function getShouldUseCanvasPdfSnapshot(): boolean {
+  if (typeof navigator === "undefined") return false;
+  const ua = navigator.userAgent || "";
+  const isMobile = /Android|iPhone|iPad|iPod|Mobile/i.test(ua);
+  const noNativePdf = navigator.pdfViewerEnabled === false;
+  return isMobile || noNativePdf;
+}
 
 interface PaperViewerClientProps {
   paperId: string;
 }
 
 export function PaperViewerClient({ paperId }: PaperViewerClientProps) {
+  const prefersCanvasPdfViewer = useSyncExternalStore(
+    subscribeNoop,
+    getShouldUseCanvasPdfSnapshot,
+    () => false
+  );
   const [loading, setLoading] = useState(true);
   const [apiError, setApiError] = useState<string | null>(null);
   const [notFoundError, setNotFoundError] = useState(false);
@@ -349,11 +367,18 @@ export function PaperViewerClient({ paperId }: PaperViewerClientProps) {
                 </div>
               </div>
 
-              <iframe
-                src={effectivePdfUrl}
-                title={paper.original_filename}
-                className="flex-1 w-full bg-surface-container border-0"
-              />
+              {prefersCanvasPdfViewer ? (
+                <PdfCanvasViewer
+                  url={effectivePdfUrl}
+                  title={paper.original_filename}
+                />
+              ) : (
+                <iframe
+                  src={effectivePdfUrl}
+                  title={paper.original_filename}
+                  className="flex-1 w-full bg-surface-container border-0"
+                />
+              )}
             </section>
           )}
 

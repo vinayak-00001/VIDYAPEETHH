@@ -27,6 +27,7 @@ function buildContentSecurityPolicy(): string {
     "style-src 'self' 'unsafe-inline'",
     "img-src 'self' data: blob:",
     "font-src 'self' data:",
+    "worker-src 'self' blob:",
     "connect-src 'self' https://*.supabase.co",
     "frame-src 'self' blob: https://*.supabase.co",
     "object-src 'self' blob:",
