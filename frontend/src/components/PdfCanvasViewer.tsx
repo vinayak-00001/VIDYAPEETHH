@@ -35,7 +35,7 @@ export function PdfCanvasViewer({ url, title }: PdfCanvasViewerProps) {
         const buffer = await res.arrayBuffer();
         if (cancelled) return;
 
-        const pdfjsLib = await import("pdfjs-dist");
+        const pdfjsLib = await import("pdfjs-dist/legacy/build/pdf.mjs");
         if (cancelled) return;
 
         pdfjsLib.GlobalWorkerOptions.workerSrc = "/pdf.worker.min.mjs";
