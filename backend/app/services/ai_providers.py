@@ -1,5 +1,8 @@
+from collections.abc import Sequence
 from dataclasses import dataclass
 import json
+import logging
+import time
 from typing import Protocol
 
 import httpx
@@ -8,9 +11,21 @@ from pydantic import ValidationError
 from app.core.config import Settings, get_settings
 from app.schemas.ai_answer import StructuredAnswerPayload
 
+logger = logging.getLogger("vidyapeethh.ai")
+
+_TRANSIENT_GEMINI_STATUS_CODES = {429, 500, 502, 503, 504}
+
 
 class AiProviderError(RuntimeError):
     """Raised when the configured AI provider fails or returns invalid structured output."""
+
+
+class _RetryableGeminiError(AiProviderError):
+    """Internal error for transient failures that may succeed on retry or fallback model."""
+
+
+class _ModelFallbackGeminiError(AiProviderError):
+    """Internal error for model-specific failures (e.g., 404) where another model may work."""
 
 
 @dataclass(frozen=True)
@@ -119,14 +134,90 @@ def _parse_json_payload(raw_text: str, expected_marks: int) -> StructuredAnswerP
 
 
 class GeminiApiProvider:
-    """Google Gemini API provider (free-tier compatible REST client)."""
+    """Google Gemini API provider (free-tier compatible REST client with retry and fallback)."""
 
     provider_name = "gemini"
 
-    def __init__(self, api_key: str, model_name: str, timeout_seconds: float = 45.0) -> None:
+    def __init__(
+        self,
+        api_key: str,
+        model_name: str,
+        timeout_seconds: float = 45.0,
+        fallback_models: Sequence[str] = (),
+        max_retries_per_model: int = 1,
+        retry_backoff_seconds: float = 0.5,
+    ) -> None:
         self.api_key = api_key
         self.model_name = model_name
         self.timeout_seconds = timeout_seconds
+        self.fallback_models = tuple(
+            dict.fromkeys(m.strip() for m in fallback_models if m and m.strip() and m.strip() != model_name)
+        )
+        self.max_retries_per_model = max(0, max_retries_per_model)
+        self.retry_backoff_seconds = max(0.0, retry_backoff_seconds)
+
+    def _candidate_models(self) -> list[str]:
+        candidates = [self.model_name]
+        for fallback in self.fallback_models:
+            if fallback not in candidates:
+                candidates.append(fallback)
+        return candidates
+
+    def _request_model_once(
+        self,
+        client: httpx.Client,
+        model_name: str,
+        body: dict,
+        expected_marks: int,
+        attempt_timeout: float,
+    ) -> AiGenerationResult:
+        url = (
+            f"https://generativelanguage.googleapis.com/v1beta/models/"
+            f"{model_name}:generateContent"
+        )
+        try:
+            resp = client.post(
+                url,
+                headers={"x-goog-api-key": self.api_key},
+                json=body,
+                timeout=attempt_timeout,
+            )
+        except httpx.HTTPError as exc:
+            raise _RetryableGeminiError(
+                f"Gemini API request failed ({model_name}): {type(exc).__name__}"
+            ) from exc
+
+        if resp.status_code == 404:
+            raise _ModelFallbackGeminiError(
+                f"Gemini model '{model_name}' unavailable (HTTP 404): {resp.text[:200]}"
+            )
+        if resp.status_code in _TRANSIENT_GEMINI_STATUS_CODES:
+            raise _RetryableGeminiError(
+                f"Gemini API returned transient status {resp.status_code} ({model_name}): {resp.text[:200]}"
+            )
+        if resp.status_code != 200:
+            raise AiProviderError(
+                f"Gemini API returned status {resp.status_code} ({model_name}): {resp.text[:200]}"
+            )
+
+        try:
+            data = resp.json()
+            raw_text = data["candidates"][0]["content"]["parts"][0]["text"]
+        except (ValueError, KeyError, IndexError, TypeError) as exc:
+            raise _RetryableGeminiError(
+                f"Unexpected Gemini API response structure ({model_name})."
+            ) from exc
+
+        try:
+            payload = _parse_json_payload(raw_text, expected_marks)
+        except AiProviderError as exc:
+            raise _RetryableGeminiError(str(exc)) from exc
+
+        return AiGenerationResult(
+            payload=payload,
+            provider=self.provider_name,
+            model_name=model_name,
+        )
 
     def generate_answer(
         self,
@@ -152,11 +243,6 @@ class GeminiApiProvider:
             language=language,
             answer_format=answer_format,
         )
-
-        url = (
-            f"https://generativelanguage.googleapis.com/v1beta/models/"
-            f"{self.model_name}:generateContent"
-        )
         body = {
             "contents": [{"parts": [{"text": prompt}]}],
             "generationConfig": {
@@ -165,33 +251,47 @@ class GeminiApiProvider:
             },
         }
 
-        try:
-            with httpx.Client(timeout=self.timeout_seconds) as client:
-                resp = client.post(
-                    url,
-                    headers={"x-goog-api-key": self.api_key},
-                    json=body,
-                )
-        except httpx.HTTPError as exc:
-            raise AiProviderError(f"Gemini API request failed: {exc}") from exc
+        deadline = time.monotonic() + self.timeout_seconds
+        last_error: AiProviderError | None = None
+        candidates = self._candidate_models()
 
-        if resp.status_code != 200:
-            raise AiProviderError(
-                f"Gemini API returned status {resp.status_code}: {resp.text[:300]}"
-            )
+        with httpx.Client(timeout=self.timeout_seconds) as client:
+            for model_idx, candidate_model in enumerate(candidates):
+                attempts_for_model = 1 + self.max_retries_per_model if model_idx == 0 else 1
+                for attempt in range(attempts_for_model):
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0.1:
+                        break
+                    attempt_timeout = min(remaining, 20.0) if self.timeout_seconds > 20.0 else remaining
+                    try:
+                        return self._request_model_once(
+                            client=client,
+                            model_name=candidate_model,
+                            body=body,
+                            expected_marks=marks_target,
+                            attempt_timeout=attempt_timeout,
+                        )
+                    except _ModelFallbackGeminiError as exc:
+                        last_error = exc
+                        logger.warning("%s; switching to fallback model.", exc)
+                        break
+                    except _RetryableGeminiError as exc:
+                        last_error = exc
+                        logger.warning(
+                            "Gemini attempt %s/%s failed on %s: %s",
+                            attempt + 1,
+                            attempts_for_model,
+                            candidate_model,
+                            exc,
+                        )
+                        if attempt + 1 < attempts_for_model and self.retry_backoff_seconds > 0:
+                            sleep_for = min(self.retry_backoff_seconds * (attempt + 1), max(0.0, deadline - time.monotonic()))
+                            if sleep_for > 0:
+                                time.sleep(sleep_for)
+                if deadline - time.monotonic() <= 0.1:
+                    break
 
-        data = resp.json()
-        try:
-            raw_text = data["candidates"][0]["content"]["parts"][0]["text"]
-        except (KeyError, IndexError, TypeError) as exc:
-            raise AiProviderError("Unexpected Gemini API response structure.") from exc
-
-        payload = _parse_json_payload(raw_text, marks_target)
-        return AiGenerationResult(
-            payload=payload,
-            provider=self.provider_name,
-            model_name=self.model_name,
-        )
+        raise last_error or AiProviderError("Gemini API generation failed across all candidate models.")
 
 
 class OllamaProvider:
@@ -268,9 +368,15 @@ def build_ai_provider(settings: Settings | None = None) -> AiAnswerProvider:
             timeout_seconds=cfg.ai_timeout_seconds,
         )
     if provider == "gemini":
+        fallback_models = [
+            item.strip()
+            for item in cfg.gemini_fallback_models.split(",")
+            if item.strip()
+        ]
         return GeminiApiProvider(
             api_key=cfg.gemini_api_key,
             model_name=cfg.gemini_model,
+            fallback_models=fallback_models,
             timeout_seconds=cfg.ai_timeout_seconds,
         )
     raise AiProviderError(f"Unsupported AI_PROVIDER: '{cfg.ai_provider}'.")

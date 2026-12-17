@@ -1,18 +1,24 @@
 from concurrent.futures import ThreadPoolExecutor
+import json
 import threading
 import time
 
 from fastapi.testclient import TestClient
+import httpx
 import pymupdf
+import pytest
 from sqlalchemy import func, select
 
 from app.api.deps import get_ai_provider
+from app.core.config import Settings
 from app.main import app
 from app.models.academic import AiGeneratedAnswer
 from app.schemas.ai_answer import AnswerSectionSchema, StructuredAnswerPayload
 from app.services.ai_providers import (
     AiGenerationResult,
     AiProviderError,
+    GeminiApiProvider,
+    build_ai_provider,
     build_exam_prompt,
 )
 from tests.conftest import TestingSessionLocal
@@ -224,3 +230,191 @@ def test_invalid_ai_output_is_not_cached(
     with TestingSessionLocal() as db:
         count = db.scalar(select(func.count(AiGeneratedAnswer.id)))
         assert count == 0
+
+
+def _valid_gemini_json_response(summary: str = "Valid exam summary.") -> dict:
+    payload = {
+        "structured_for_marks": 5,
+        "summary": summary,
+        "sections": [
+            {
+                "heading": "Definition",
+                "body": "Clear answer body.",
+                "bullets": ["Point 1"],
+            }
+        ],
+        "exam_tips": ["Draw a block diagram."],
+    }
+    return {
+        "candidates": [
+            {"content": {"parts": [{"text": json.dumps(payload)}]}}
+        ]
+    }
+
+
+def _patch_gemini_client(monkeypatch: pytest.MonkeyPatch, calls: list[str], handler) -> None:
+    transport = httpx.MockTransport(handler)
+    real_client = httpx.Client
+
+    def _mock_client(*args, **kwargs):
+        kwargs["transport"] = transport
+        return real_client(*args, **kwargs)
+
+    monkeypatch.setattr(httpx, "Client", _mock_client)
+
+
+def test_gemini_retries_transient_503_and_succeeds_on_primary(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    called_models: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        model = request.url.path.split("/models/")[1].split(":")[0]
+        called_models.append(model)
+        if len(called_models) == 1:
+            return httpx.Response(503, json={"error": {"code": 503, "message": "Overloaded"}})
+        return httpx.Response(200, json=_valid_gemini_json_response("Recovered on retry"))
+
+    _patch_gemini_client(monkeypatch, called_models, handler)
+    provider = GeminiApiProvider(
+        api_key="test-key",
+        model_name="gemini-3.5-flash-lite",
+        fallback_models=("gemini-flash-lite-latest",),
+        max_retries_per_model=1,
+        retry_backoff_seconds=0.0,
+    )
+
+    result = provider.generate_answer(
+        question_text="Define ERP.",
+        marks_target=5,
+        subject_name="Industrial Management",
+        subject_code="HSMC-501",
+        topic_titles=["ERP"],
+        language="en",
+        answer_format="exam_structured",
+    )
+    assert called_models == ["gemini-3.5-flash-lite", "gemini-3.5-flash-lite"]
+    assert result.model_name == "gemini-3.5-flash-lite"
+    assert result.payload.summary == "Recovered on retry"
+
+
+def test_gemini_falls_back_when_primary_stays_503(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    called_models: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        model = request.url.path.split("/models/")[1].split(":")[0]
+        called_models.append(model)
+        if model == "gemini-3.5-flash-lite":
+            return httpx.Response(503, json={"error": {"code": 503, "message": "High demand"}})
+        return httpx.Response(200, json=_valid_gemini_json_response("Served by fallback"))
+
+    _patch_gemini_client(monkeypatch, called_models, handler)
+    provider = GeminiApiProvider(
+        api_key="test-key",
+        model_name="gemini-3.5-flash-lite",
+        fallback_models=("gemini-flash-lite-latest", "gemini-3.1-flash-lite"),
+        max_retries_per_model=1,
+        retry_backoff_seconds=0.0,
+    )
+
+    result = provider.generate_answer(
+        question_text="Define ERP.",
+        marks_target=5,
+        subject_name="Industrial Management",
+        subject_code="HSMC-501",
+        topic_titles=["ERP"],
+        language="en",
+        answer_format="exam_structured",
+    )
+    assert called_models == [
+        "gemini-3.5-flash-lite",
+        "gemini-3.5-flash-lite",
+        "gemini-flash-lite-latest",
+    ]
+    assert result.model_name == "gemini-flash-lite-latest"
+    assert result.payload.summary == "Served by fallback"
+
+
+def test_gemini_does_not_retry_or_fallback_on_auth_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    called_models: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        model = request.url.path.split("/models/")[1].split(":")[0]
+        called_models.append(model)
+        return httpx.Response(401, json={"error": {"code": 401, "message": "Invalid key"}})
+
+    _patch_gemini_client(monkeypatch, called_models, handler)
+    provider = GeminiApiProvider(
+        api_key="bad-key",
+        model_name="gemini-3.5-flash-lite",
+        fallback_models=("gemini-flash-lite-latest",),
+        max_retries_per_model=2,
+        retry_backoff_seconds=0.0,
+    )
+
+    with pytest.raises(AiProviderError, match="401"):
+        provider.generate_answer(
+            question_text="Define ERP.",
+            marks_target=5,
+            subject_name="Industrial Management",
+            subject_code="HSMC-501",
+            topic_titles=["ERP"],
+            language="en",
+            answer_format="exam_structured",
+        )
+    assert called_models == ["gemini-3.5-flash-lite"]
+
+
+def test_gemini_raises_after_all_models_return_503(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    called_models: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        model = request.url.path.split("/models/")[1].split(":")[0]
+        called_models.append(model)
+        return httpx.Response(503, json={"error": {"code": 503, "message": "Unavailable"}})
+
+    _patch_gemini_client(monkeypatch, called_models, handler)
+    provider = GeminiApiProvider(
+        api_key="test-key",
+        model_name="gemini-3.5-flash-lite",
+        fallback_models=("gemini-flash-lite-latest", "gemini-3.1-flash-lite"),
+        max_retries_per_model=1,
+        retry_backoff_seconds=0.0,
+    )
+
+    with pytest.raises(AiProviderError, match="503"):
+        provider.generate_answer(
+            question_text="Define ERP.",
+            marks_target=5,
+            subject_name="Industrial Management",
+            subject_code="HSMC-501",
+            topic_titles=["ERP"],
+            language="en",
+            answer_format="exam_structured",
+        )
+    assert called_models == [
+        "gemini-3.5-flash-lite",
+        "gemini-3.5-flash-lite",
+        "gemini-flash-lite-latest",
+        "gemini-3.1-flash-lite",
+    ]
+
+
+def test_build_ai_provider_loads_fallback_models() -> None:
+    cfg = Settings(
+        _env_file=None,
+        ai_provider="gemini",
+        gemini_api_key="k",
+        gemini_model="gemini-3.5-flash-lite",
+        gemini_fallback_models="gemini-flash-lite-latest, gemini-3.1-flash-lite, gemini-3.5-flash-lite",
+    )
+    provider = build_ai_provider(cfg)
+    assert isinstance(provider, GeminiApiProvider)
+    assert provider.model_name == "gemini-3.5-flash-lite"
+    assert provider.fallback_models == ("gemini-flash-lite-latest", "gemini-3.1-flash-lite")

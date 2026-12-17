@@ -90,9 +90,10 @@ def request_question_answer(
         )
     except AiProviderError as exc:
         logger.warning(
-            "AI answer generation failed for question_id=%s (%s)",
+            "AI answer generation failed for question_id=%s (%s: %s)",
             question.id,
             type(exc).__name__,
+            str(exc)[:200],
         )
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,

@@ -57,6 +57,7 @@ class Settings(BaseSettings):
     ai_provider: str = "gemini"
     gemini_api_key: str = Field(default="", repr=False)
     gemini_model: str = "gemini-3.5-flash-lite"
+    gemini_fallback_models: str = "gemini-flash-lite-latest,gemini-3.1-flash-lite"
     ollama_base_url: str = "http://localhost:11434"
     ollama_model: str = "llama3.2:3b"
     ai_timeout_seconds: float = 45.0
