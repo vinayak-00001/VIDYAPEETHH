@@ -132,16 +132,7 @@ export function SubjectExplorerClient({
     ).sort((a, b) => a - b);
   }, [subject]);
 
-  async function toggleAnswer(question: ApiExplorerQuestion) {
-    const currentlyExpanded = Boolean(expandedAnswerIds[question.id]);
-    if (currentlyExpanded) {
-      setExpandedAnswerIds((prev) => ({ ...prev, [question.id]: false }));
-      return;
-    }
-
-    setExpandedAnswerIds((prev) => ({ ...prev, [question.id]: true }));
-    if (liveAnswersByQ[question.id]) return;
-
+  async function loadQuestionAnswer(question: ApiExplorerQuestion) {
     setLoadingAnswerIds((prev) => ({ ...prev, [question.id]: true }));
     setAnswerErrors((prev) => {
       const next = { ...prev };
@@ -167,6 +158,18 @@ export function SubjectExplorerClient({
     } finally {
       setLoadingAnswerIds((prev) => ({ ...prev, [question.id]: false }));
     }
+  }
+
+  async function toggleAnswer(question: ApiExplorerQuestion) {
+    const currentlyExpanded = Boolean(expandedAnswerIds[question.id]);
+    if (currentlyExpanded) {
+      setExpandedAnswerIds((prev) => ({ ...prev, [question.id]: false }));
+      return;
+    }
+
+    setExpandedAnswerIds((prev) => ({ ...prev, [question.id]: true }));
+    if (liveAnswersByQ[question.id]) return;
+    await loadQuestionAnswer(question);
   }
 
   function toggleAppearances(questionId: string) {
@@ -602,7 +605,16 @@ export function SubjectExplorerClient({
                           Fetching cached answer or generating structured {question.marks}-mark response...
                         </p>
                       ) : ansErr ? (
-                        <p className="text-body-sm text-error">{ansErr}</p>
+                        <div className="flex flex-wrap items-center gap-3">
+                          <p className="text-body-sm text-error">{ansErr}</p>
+                          <button
+                            type="button"
+                            onClick={() => void loadQuestionAnswer(question)}
+                            className="px-3 py-1 rounded-lg bg-surface-container-lowest border border-outline-variant text-label-sm text-primary hover:bg-primary-fixed/40 transition-colors"
+                          >
+                            Try again
+                          </button>
+                        </div>
                       ) : (
                         liveAns && (
                           <>
