@@ -1,8 +1,10 @@
+from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 import hashlib
+import logging
 
-from fastapi import Request
-from sqlalchemy import case, func, select
+from fastapi import BackgroundTasks, Request
+from sqlalchemy import Engine, case, func, select
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
@@ -14,6 +16,7 @@ from app.schemas.analytics import (
 )
 from app.services.rate_limiter import extract_client_ip
 
+logger = logging.getLogger("vidyapeethh.analytics")
 VIEW_EVENT_TYPES = ("page_view", "subject_view", "topic_view", "paper_view")
 
 
@@ -45,6 +48,48 @@ def record_analytics_event(
     db.commit()
     db.refresh(event)
     return event
+
+
+def _persist_analytics_events(
+    bind: Engine,
+    visitor_hash: str,
+    events: Sequence[tuple[str, str | None, str | None]],
+) -> None:
+    """Persist queued analytics events on a dedicated session after response delivery."""
+    try:
+        with Session(
+            bind=bind,
+            autoflush=False,
+            autocommit=False,
+            expire_on_commit=False,
+        ) as bg_db:
+            bg_db.add_all(
+                [
+                    AnalyticsEvent(
+                        event_type=event_type,
+                        entity_type=entity_type,
+                        entity_id=entity_id,
+                        visitor_hash=visitor_hash,
+                    )
+                    for event_type, entity_type, entity_id in events
+                ]
+            )
+            bg_db.commit()
+    except Exception as exc:
+        logger.warning("Background analytics persistence failed (%s).", type(exc).__name__)
+
+
+def schedule_analytics_events(
+    background_tasks: BackgroundTasks,
+    db: Session,
+    request: Request,
+    events: Sequence[tuple[str, str | None, str | None]],
+) -> None:
+    """Schedule non-blocking analytics writes so read endpoints never wait on DB commits."""
+    if not events:
+        return
+    visitor_hash = compute_anonymized_visitor_hash(request)
+    background_tasks.add_task(_persist_analytics_events, db.get_bind(), visitor_hash, list(events))
 
 
 def build_admin_analytics_summary(db: Session) -> AdminAnalyticsSummary:

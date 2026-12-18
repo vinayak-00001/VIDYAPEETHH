@@ -5,8 +5,8 @@ import logging
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile, status
 from fastapi.responses import FileResponse, Response
-from sqlalchemy import func, or_, select
-from sqlalchemy.orm import Session, selectinload
+from sqlalchemy import exists, func, or_, select
+from sqlalchemy.orm import Session, joinedload, selectinload
 
 from app.api.deps import get_current_admin, get_optional_admin, get_storage
 from app.api.routes_papers import _read_validated_pdf_bytes
@@ -78,16 +78,63 @@ def _serialize_subject(subject: Subject, stored_papers_count: int = 0) -> Subjec
     )
 
 
-def _published_paper_counts(db: Session) -> dict:
-    rows = db.execute(
-        select(QuestionPaper.subject_id, func.count(QuestionPaper.id))
+def _published_paper_count_subquery():
+    return (
+        select(func.count(QuestionPaper.id))
         .where(
+            QuestionPaper.subject_id == Subject.id,
             QuestionPaper.is_published.is_(True),
-            QuestionPaper.subject_id.is_not(None),
         )
-        .group_by(QuestionPaper.subject_id)
-    ).all()
-    return {subject_id: int(count) for subject_id, count in rows}
+        .correlate(Subject)
+        .scalar_subquery()
+    )
+
+
+def _load_subject_with_count(
+    db: Session,
+    code: str,
+    *,
+    include_active_syllabus: bool = False,
+) -> tuple[Subject, int] | None:
+    """Resolve subject by official or offering code with offerings and published paper count in 1 SQL query."""
+    normalized = code.strip().upper()
+    target_id_subq = (
+        select(Subject.id)
+        .where(
+            (Subject.official_code == normalized)
+            | exists(
+                select(SubjectOffering.id).where(
+                    SubjectOffering.subject_id == Subject.id,
+                    SubjectOffering.offering_code == normalized,
+                )
+            )
+        )
+        .order_by((Subject.official_code == normalized).desc())
+        .limit(1)
+        .scalar_subquery()
+    )
+    options = [
+        joinedload(Subject.offerings).joinedload(SubjectOffering.branch),
+        joinedload(Subject.offerings).joinedload(SubjectOffering.semester),
+    ]
+    if include_active_syllabus:
+        options.append(
+            joinedload(
+                Subject.syllabus_versions.and_(SyllabusVersion.is_active.is_(True))
+            ).joinedload(SyllabusVersion.topics)
+        )
+    row = (
+        db.execute(
+            select(Subject, _published_paper_count_subquery())
+            .options(*options)
+            .where(Subject.id == target_id_subq)
+        )
+        .unique()
+        .first()
+    )
+    if row is None:
+        return None
+    return row[0], int(row[1] or 0)
 
 
 @router.get("/api/branches", response_model=list[BranchOut])
@@ -128,10 +175,10 @@ def list_subjects(
     db: Session = Depends(get_db),
 ) -> list[SubjectOut]:
     stmt = (
-        select(Subject)
+        select(Subject, _published_paper_count_subquery())
         .options(
-            selectinload(Subject.offerings).selectinload(SubjectOffering.branch),
-            selectinload(Subject.offerings).selectinload(SubjectOffering.semester),
+            joinedload(Subject.offerings).joinedload(SubjectOffering.branch),
+            joinedload(Subject.offerings).joinedload(SubjectOffering.semester),
         )
         .order_by(Subject.official_code)
     )
@@ -145,54 +192,31 @@ def list_subjects(
             )
         )
 
-    subjects = list(db.scalars(stmt).all())
+    rows = db.execute(stmt).unique().all()
 
     if branch or semester is not None:
         branch_upper = branch.strip().upper() if branch else None
-        filtered: list[Subject] = []
-        for subject in subjects:
+        filtered: list[tuple[Subject, int]] = []
+        for subject, paper_count in rows:
             has_match = any(
                 (not branch_upper or o.branch.code.upper() == branch_upper)
                 and (semester is None or o.semester.number == semester)
                 for o in subject.offerings
             )
             if has_match:
-                filtered.append(subject)
-        subjects = filtered
+                filtered.append((subject, int(paper_count or 0)))
+        return [_serialize_subject(s, cnt) for s, cnt in filtered]
 
-    counts = _published_paper_counts(db)
-    return [_serialize_subject(s, counts.get(s.id, 0)) for s in subjects]
+    return [_serialize_subject(s, int(cnt or 0)) for s, cnt in rows]
 
 
 @router.get("/api/subjects/{code}", response_model=SubjectOut)
 def get_subject(code: str, db: Session = Depends(get_db)) -> SubjectOut:
-    normalized = code.strip().upper()
-    stmt = (
-        select(Subject)
-        .options(
-            selectinload(Subject.offerings).selectinload(SubjectOffering.branch),
-            selectinload(Subject.offerings).selectinload(SubjectOffering.semester),
-        )
-        .where(Subject.official_code == normalized)
-    )
-    subject = db.scalar(stmt)
-    if not subject:
-        offering = db.scalar(
-            select(SubjectOffering).where(SubjectOffering.offering_code == normalized)
-        )
-        if offering:
-            subject = db.scalar(
-                select(Subject)
-                .options(
-                    selectinload(Subject.offerings).selectinload(SubjectOffering.branch),
-                    selectinload(Subject.offerings).selectinload(SubjectOffering.semester),
-                )
-                .where(Subject.id == offering.subject_id)
-            )
-    if not subject:
+    loaded = _load_subject_with_count(db, code)
+    if not loaded:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Subject not found.")
-    counts = _published_paper_counts(db)
-    return _serialize_subject(subject, counts.get(subject.id, 0))
+    subject, paper_count = loaded
+    return _serialize_subject(subject, paper_count)
 
 
 @router.post("/api/admin/subjects", response_model=SubjectOut, status_code=status.HTTP_201_CREATED)

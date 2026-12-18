@@ -35,6 +35,7 @@ def build_engine(cfg: Settings) -> Engine:
     return create_engine(
         cfg.database_url,
         pool_pre_ping=True,
+        pool_recycle=180,
         connect_args=build_database_connect_args(cfg),
     )
 

@@ -1,12 +1,12 @@
 from collections import Counter
 import uuid
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request, status
 from sqlalchemy import select
-from sqlalchemy.orm import Session, selectinload
+from sqlalchemy.orm import Session, aliased, joinedload
 
 from app.api.deps import get_optional_admin
-from app.api.routes_academic import _published_paper_counts, _serialize_subject
+from app.api.routes_academic import _load_subject_with_count, _serialize_subject
 from app.core.database import get_db
 from app.models.academic import (
     AdminUser,
@@ -17,9 +17,7 @@ from app.models.academic import (
     QuestionTopicMapping,
     Semester,
     Subject,
-    SubjectOffering,
     SyllabusTopic,
-    SyllabusVersion,
 )
 from app.schemas.search import (
     AppearedPaperRef,
@@ -29,97 +27,32 @@ from app.schemas.search import (
     SubjectExplorerResponse,
     TopicWeightageStat,
 )
-from app.services.analytics import record_analytics_event
+from app.services.analytics import schedule_analytics_events
 
 router = APIRouter(tags=["search"])
 
 
-def _find_subject_by_code_or_offering(db: Session, code: str) -> Subject | None:
-    normalized = code.strip().upper()
-    subject = db.scalar(
-        select(Subject)
-        .options(
-            selectinload(Subject.offerings).selectinload(SubjectOffering.branch),
-            selectinload(Subject.offerings).selectinload(SubjectOffering.semester),
-        )
-        .where(Subject.official_code == normalized)
+def _active_topics_for_subject(subject: Subject) -> list[SyllabusTopic]:
+    return sorted(
+        [t for sv in subject.syllabus_versions if sv.is_active for t in sv.topics],
+        key=lambda t: (t.module_number, str(t.id)),
     )
-    if subject:
-        return subject
-
-    offering = db.scalar(
-        select(SubjectOffering).where(SubjectOffering.offering_code == normalized)
-    )
-    if offering:
-        return db.scalar(
-            select(Subject)
-            .options(
-                selectinload(Subject.offerings).selectinload(SubjectOffering.branch),
-                selectinload(Subject.offerings).selectinload(SubjectOffering.semester),
-            )
-            .where(Subject.id == offering.subject_id)
-        )
-    return None
 
 
 def _build_appeared_papers_map(
     db: Session,
     questions: list[ExtractedQuestion],
 ) -> dict[uuid.UUID, list[AppearedPaperRef]]:
-    """Compute deterministic paper-appearance history per question from source + confirmed identical links."""
+    """Compute deterministic paper-appearance history per question in a single SQL JOIN."""
     if not questions:
         return {}
 
     q_ids = {q.id for q in questions}
-    links = list(
-        db.scalars(
-            select(QuestionSimilarityLink).where(
-                QuestionSimilarityLink.similarity_type == "identical",
-                QuestionSimilarityLink.is_confirmed.is_(True),
-                (
-                    QuestionSimilarityLink.source_question_id.in_(q_ids)
-                    | QuestionSimilarityLink.target_question_id.in_(q_ids)
-                ),
-            )
-        ).all()
-    )
-
-    related_q_ids = set(q_ids)
-    adj: dict[uuid.UUID, set[uuid.UUID]] = {qid: {qid} for qid in q_ids}
-    for link in links:
-        related_q_ids.add(link.source_question_id)
-        related_q_ids.add(link.target_question_id)
-        adj.setdefault(link.source_question_id, {link.source_question_id}).add(
-            link.target_question_id
-        )
-        adj.setdefault(link.target_question_id, {link.target_question_id}).add(
-            link.source_question_id
-        )
-
-    related_questions = list(
-        db.scalars(
-            select(ExtractedQuestion)
-            .options(
-                selectinload(ExtractedQuestion.paper).selectinload(QuestionPaper.branch),
-                selectinload(ExtractedQuestion.paper).selectinload(QuestionPaper.semester),
-            )
-            .where(
-                ExtractedQuestion.id.in_(related_q_ids),
-                ExtractedQuestion.is_published.is_(True),
-            )
-        ).all()
-    )
-    q_by_id = {rq.id: rq for rq in related_questions if rq.paper.is_published}
-
-    appeared_map: dict[uuid.UUID, list[AppearedPaperRef]] = {}
+    papers_by_q_id: dict[uuid.UUID, AppearedPaperRef] = {}
     for q in questions:
-        papers_by_id: dict[uuid.UUID, AppearedPaperRef] = {}
-        for linked_id in adj.get(q.id, {q.id}):
-            linked_q = q_by_id.get(linked_id)
-            if not linked_q:
-                continue
-            p = linked_q.paper
-            papers_by_id[p.id] = AppearedPaperRef(
+        if q.is_published and q.paper.is_published:
+            p = q.paper
+            papers_by_q_id[q.id] = AppearedPaperRef(
                 paper_id=p.id,
                 subject_code=p.subject_code,
                 branch_code=p.branch.code,
@@ -127,6 +60,106 @@ def _build_appeared_papers_map(
                 exam_type=p.exam_type,
                 exam_year=p.exam_year,
             )
+
+    SrcQ = aliased(ExtractedQuestion)
+    SrcP = aliased(QuestionPaper)
+    SrcB = aliased(Branch)
+    SrcS = aliased(Semester)
+    TgtQ = aliased(ExtractedQuestion)
+    TgtP = aliased(QuestionPaper)
+    TgtB = aliased(Branch)
+    TgtS = aliased(Semester)
+
+    link_rows = db.execute(
+        select(
+            SrcQ.id,
+            SrcQ.is_published,
+            SrcP.id,
+            SrcP.is_published,
+            SrcP.subject_code,
+            SrcB.code,
+            SrcS.number,
+            SrcP.exam_type,
+            SrcP.exam_year,
+            TgtQ.id,
+            TgtQ.is_published,
+            TgtP.id,
+            TgtP.is_published,
+            TgtP.subject_code,
+            TgtB.code,
+            TgtS.number,
+            TgtP.exam_type,
+            TgtP.exam_year,
+        )
+        .select_from(QuestionSimilarityLink)
+        .join(SrcQ, QuestionSimilarityLink.source_question_id == SrcQ.id)
+        .join(SrcP, SrcQ.question_paper_id == SrcP.id)
+        .join(SrcB, SrcP.branch_id == SrcB.id)
+        .join(SrcS, SrcP.semester_id == SrcS.id)
+        .join(TgtQ, QuestionSimilarityLink.target_question_id == TgtQ.id)
+        .join(TgtP, TgtQ.question_paper_id == TgtP.id)
+        .join(TgtB, TgtP.branch_id == TgtB.id)
+        .join(TgtS, TgtP.semester_id == TgtS.id)
+        .where(
+            QuestionSimilarityLink.similarity_type == "identical",
+            QuestionSimilarityLink.is_confirmed.is_(True),
+            (
+                QuestionSimilarityLink.source_question_id.in_(q_ids)
+                | QuestionSimilarityLink.target_question_id.in_(q_ids)
+            ),
+        )
+    ).all()
+
+    adj: dict[uuid.UUID, set[uuid.UUID]] = {qid: {qid} for qid in q_ids}
+    for row in link_rows:
+        (
+            src_q_id,
+            src_q_pub,
+            src_p_id,
+            src_p_pub,
+            src_subj,
+            src_branch,
+            src_sem,
+            src_type,
+            src_year,
+            tgt_q_id,
+            tgt_q_pub,
+            tgt_p_id,
+            tgt_p_pub,
+            tgt_subj,
+            tgt_branch,
+            tgt_sem,
+            tgt_type,
+            tgt_year,
+        ) = row
+        adj.setdefault(src_q_id, {src_q_id}).add(tgt_q_id)
+        adj.setdefault(tgt_q_id, {tgt_q_id}).add(src_q_id)
+        if src_q_pub and src_p_pub and src_q_id not in papers_by_q_id:
+            papers_by_q_id[src_q_id] = AppearedPaperRef(
+                paper_id=src_p_id,
+                subject_code=src_subj,
+                branch_code=src_branch,
+                semester_number=src_sem,
+                exam_type=src_type,
+                exam_year=src_year,
+            )
+        if tgt_q_pub and tgt_p_pub and tgt_q_id not in papers_by_q_id:
+            papers_by_q_id[tgt_q_id] = AppearedPaperRef(
+                paper_id=tgt_p_id,
+                subject_code=tgt_subj,
+                branch_code=tgt_branch,
+                semester_number=tgt_sem,
+                exam_type=tgt_type,
+                exam_year=tgt_year,
+            )
+
+    appeared_map: dict[uuid.UUID, list[AppearedPaperRef]] = {}
+    for q in questions:
+        papers_by_id: dict[uuid.UUID, AppearedPaperRef] = {}
+        for linked_id in adj.get(q.id, {q.id}):
+            ref = papers_by_q_id.get(linked_id)
+            if ref is not None:
+                papers_by_id[ref.paper_id] = ref
         appeared_map[q.id] = sorted(
             papers_by_id.values(), key=lambda ref: ref.exam_year, reverse=True
         )
@@ -137,6 +170,7 @@ def _build_appeared_papers_map(
 def get_subject_explorer(
     code: str,
     request: Request,
+    background_tasks: BackgroundTasks,
     mode: str = Query(default="cross", pattern="^(cross|strict)$"),
     branch: str | None = Query(default=None),
     semester: int | None = Query(default=None, ge=1, le=8),
@@ -146,38 +180,20 @@ def get_subject_explorer(
     current_admin: AdminUser | None = Depends(get_optional_admin),
 ) -> SubjectExplorerResponse:
     """Return subject syllabus modules and published questions in Cross-Branch or Strict mode."""
-    subject = _find_subject_by_code_or_offering(db, code)
-    if not subject:
+    loaded = _load_subject_with_count(db, code, include_active_syllabus=True)
+    if not loaded:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Subject not found.")
+    subject, published_paper_count = loaded
 
     if not current_admin:
-        record_analytics_event(
-            db=db,
-            request=request,
-            event_type="subject_view",
-            entity_type="subject",
-            entity_id=subject.official_code,
-        )
+        events: list[tuple[str, str | None, str | None]] = [
+            ("subject_view", "subject", subject.official_code)
+        ]
         if topic_id is not None:
-            record_analytics_event(
-                db=db,
-                request=request,
-                event_type="topic_view",
-                entity_type="syllabus_topic",
-                entity_id=str(topic_id),
-            )
+            events.append(("topic_view", "syllabus_topic", str(topic_id)))
+        schedule_analytics_events(background_tasks, db, request, events)
 
-    topics = list(
-        db.scalars(
-            select(SyllabusTopic)
-            .join(SyllabusVersion)
-            .where(
-                SyllabusVersion.subject_id == subject.id,
-                SyllabusVersion.is_active.is_(True),
-            )
-            .order_by(SyllabusTopic.module_number)
-        ).all()
-    )
+    topics = _active_topics_for_subject(subject)
     topic_ids_for_subject = {t.id for t in topics}
 
     # Fetch published questions whose paper belongs to this subject OR mapped to this subject's syllabus
@@ -185,9 +201,9 @@ def get_subject_explorer(
         select(ExtractedQuestion)
         .join(QuestionPaper)
         .options(
-            selectinload(ExtractedQuestion.paper).selectinload(QuestionPaper.branch),
-            selectinload(ExtractedQuestion.paper).selectinload(QuestionPaper.semester),
-            selectinload(ExtractedQuestion.topic_mappings).selectinload(
+            joinedload(ExtractedQuestion.paper).joinedload(QuestionPaper.branch),
+            joinedload(ExtractedQuestion.paper).joinedload(QuestionPaper.semester),
+            joinedload(ExtractedQuestion.topic_mappings).joinedload(
                 QuestionTopicMapping.topic
             ),
         )
@@ -195,7 +211,6 @@ def get_subject_explorer(
             ExtractedQuestion.is_published.is_(True),
             QuestionPaper.is_published.is_(True),
         )
-        .distinct()
     )
 
     if mode == "strict":
@@ -208,7 +223,7 @@ def get_subject_explorer(
             stmt = stmt.join(QuestionPaper.semester).where(
                 Semester.number == semester
             )
-    else:
+    elif topic_ids_for_subject:
         # Topic discovery: include questions from this subject OR mapped to its topics with review cleared
         mapped_q_subq = (
             select(QuestionTopicMapping.extracted_question_id)
@@ -221,11 +236,13 @@ def get_subject_explorer(
             (QuestionPaper.subject_id == subject.id)
             | (ExtractedQuestion.id.in_(mapped_q_subq))
         )
+    else:
+        stmt = stmt.where(QuestionPaper.subject_id == subject.id)
 
     if q:
         stmt = stmt.where(ExtractedQuestion.question_text.ilike(f"%{q.strip()}%"))
 
-    all_matching_questions = list(db.scalars(stmt).all())
+    all_matching_questions = list(db.scalars(stmt).unique().all())
 
     # Compute deterministic counts per syllabus module before filtering by selected topic_id
     topic_counts: Counter[uuid.UUID] = Counter()
@@ -286,9 +303,8 @@ def get_subject_explorer(
             )
         )
 
-    counts = _published_paper_counts(db)
     return SubjectExplorerResponse(
-        subject=_serialize_subject(subject, counts.get(subject.id, 0)),
+        subject=_serialize_subject(subject, published_paper_count),
         mode=mode,
         modules=modules_out,
         questions=questions_out,
@@ -301,47 +317,31 @@ def get_subject_analytics(
     db: Session = Depends(get_db),
 ) -> SubjectAnalyticsResponse:
     """Calculate deterministic historical counts, marks distribution, and topic weightage."""
-    subject = _find_subject_by_code_or_offering(db, code)
-    if not subject:
+    loaded = _load_subject_with_count(db, code, include_active_syllabus=True)
+    if not loaded:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Subject not found.")
-
-    published_papers = list(
-        db.scalars(
-            select(QuestionPaper).where(
-                QuestionPaper.subject_id == subject.id,
-                QuestionPaper.is_published.is_(True),
-            )
-        ).all()
-    )
+    subject, published_paper_count = loaded
 
     published_questions = list(
         db.scalars(
             select(ExtractedQuestion)
             .join(QuestionPaper)
-            .options(selectinload(ExtractedQuestion.topic_mappings))
+            .options(joinedload(ExtractedQuestion.topic_mappings))
             .where(
                 QuestionPaper.subject_id == subject.id,
                 QuestionPaper.is_published.is_(True),
                 ExtractedQuestion.is_published.is_(True),
             )
-        ).all()
+        )
+        .unique()
+        .all()
     )
 
     marks_dist: Counter[int] = Counter()
     for eq in published_questions:
         marks_dist[eq.marks] += 1
 
-    topics = list(
-        db.scalars(
-            select(SyllabusTopic)
-            .join(SyllabusVersion)
-            .where(
-                SyllabusVersion.subject_id == subject.id,
-                SyllabusVersion.is_active.is_(True),
-            )
-            .order_by(SyllabusTopic.module_number)
-        ).all()
-    )
+    topics = _active_topics_for_subject(subject)
 
     topic_q_counts: Counter[uuid.UUID] = Counter()
     topic_marks_totals: Counter[uuid.UUID] = Counter()
@@ -365,7 +365,7 @@ def get_subject_analytics(
     return SubjectAnalyticsResponse(
         subject_code=subject.official_code,
         subject_name=subject.official_name,
-        total_papers=len(published_papers),
+        total_papers=published_paper_count,
         total_questions=len(published_questions),
         marks_distribution=dict(sorted(marks_dist.items())),
         topic_weightage=weightage,
@@ -385,43 +385,62 @@ def search_published_questions(
     db: Session = Depends(get_db),
 ) -> list[ExplorerQuestionOut]:
     """Search published extracted questions with optional strict academic filters."""
-    stmt = (
-        select(ExtractedQuestion)
+    id_stmt = (
+        select(ExtractedQuestion.id)
         .join(QuestionPaper)
-        .options(
-            selectinload(ExtractedQuestion.paper).selectinload(QuestionPaper.branch),
-            selectinload(ExtractedQuestion.paper).selectinload(QuestionPaper.semester),
-            selectinload(ExtractedQuestion.topic_mappings).selectinload(
-                QuestionTopicMapping.topic
-            ),
-        )
         .where(
             ExtractedQuestion.is_published.is_(True),
             QuestionPaper.is_published.is_(True),
         )
-        .order_by(
+    )
+
+    if q:
+        id_stmt = id_stmt.where(ExtractedQuestion.question_text.ilike(f"%{q.strip()}%"))
+    if branch:
+        id_stmt = id_stmt.join(QuestionPaper.branch).where(
+            Branch.code == branch.strip().upper()
+        )
+    if semester is not None:
+        id_stmt = id_stmt.join(QuestionPaper.semester).where(Semester.number == semester)
+    if subject_code:
+        id_stmt = id_stmt.where(QuestionPaper.subject_code == subject_code.strip().upper())
+    if exam_type:
+        id_stmt = id_stmt.where(QuestionPaper.exam_type == exam_type.strip())
+    if exam_year is not None:
+        id_stmt = id_stmt.where(QuestionPaper.exam_year == exam_year)
+
+    page_ids_subq = (
+        id_stmt.order_by(
             QuestionPaper.exam_year.desc(),
             ExtractedQuestion.page_number,
             ExtractedQuestion.id,
         )
+        .limit(limit)
+        .offset(offset)
+        .subquery()
     )
 
-    if q:
-        stmt = stmt.where(ExtractedQuestion.question_text.ilike(f"%{q.strip()}%"))
-    if branch:
-        stmt = stmt.join(QuestionPaper.branch).where(
-            Branch.code == branch.strip().upper()
+    questions = list(
+        db.scalars(
+            select(ExtractedQuestion)
+            .join(QuestionPaper)
+            .options(
+                joinedload(ExtractedQuestion.paper).joinedload(QuestionPaper.branch),
+                joinedload(ExtractedQuestion.paper).joinedload(QuestionPaper.semester),
+                joinedload(ExtractedQuestion.topic_mappings).joinedload(
+                    QuestionTopicMapping.topic
+                ),
+            )
+            .where(ExtractedQuestion.id.in_(select(page_ids_subq.c.id)))
+            .order_by(
+                QuestionPaper.exam_year.desc(),
+                ExtractedQuestion.page_number,
+                ExtractedQuestion.id,
+            )
         )
-    if semester is not None:
-        stmt = stmt.join(QuestionPaper.semester).where(Semester.number == semester)
-    if subject_code:
-        stmt = stmt.where(QuestionPaper.subject_code == subject_code.strip().upper())
-    if exam_type:
-        stmt = stmt.where(QuestionPaper.exam_type == exam_type.strip())
-    if exam_year is not None:
-        stmt = stmt.where(QuestionPaper.exam_year == exam_year)
-
-    questions = list(db.scalars(stmt.limit(limit).offset(offset)).all())
+        .unique()
+        .all()
+    )
     appeared_map = _build_appeared_papers_map(db, questions)
 
     results: list[ExplorerQuestionOut] = []

@@ -3,11 +3,22 @@ from pathlib import Path
 import re
 import uuid
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile, status
+from fastapi import (
+    APIRouter,
+    BackgroundTasks,
+    Depends,
+    File,
+    Form,
+    HTTPException,
+    Query,
+    Request,
+    UploadFile,
+    status,
+)
 from fastapi.responses import FileResponse, RedirectResponse, Response
 import pymupdf
 from sqlalchemy import func, select
-from sqlalchemy.orm import Session, selectinload
+from sqlalchemy.orm import Session, joinedload, selectinload
 
 from app.api.deps import get_current_admin, get_optional_admin, get_storage
 from app.core.config import get_settings
@@ -21,7 +32,7 @@ from app.models.academic import (
     SubjectOffering,
 )
 from app.schemas.paper import QuestionPaperOut
-from app.services.analytics import record_analytics_event
+from app.services.analytics import schedule_analytics_events
 from app.services.storage import StorageBackend, StorageError
 
 router = APIRouter(tags=["papers"])
@@ -284,8 +295,8 @@ def list_published_papers(
     stmt = (
         select(QuestionPaper)
         .options(
-            selectinload(QuestionPaper.branch),
-            selectinload(QuestionPaper.semester),
+            joinedload(QuestionPaper.branch),
+            joinedload(QuestionPaper.semester),
         )
         .where(QuestionPaper.is_published.is_(True))
         .order_by(QuestionPaper.exam_year.desc(), QuestionPaper.created_at.desc())
@@ -305,7 +316,7 @@ def list_published_papers(
     if exam_year is not None:
         stmt = stmt.where(QuestionPaper.exam_year == exam_year)
 
-    papers = db.scalars(stmt).all()
+    papers = db.scalars(stmt).unique().all()
     return [_serialize_paper(p) for p in papers]
 
 
@@ -313,26 +324,26 @@ def list_published_papers(
 def get_paper_metadata(
     paper_id: uuid.UUID,
     request: Request,
+    background_tasks: BackgroundTasks,
     db: Session = Depends(get_db),
     current_admin: AdminUser | None = Depends(get_optional_admin),
 ) -> QuestionPaperOut:
     paper = db.scalar(
         select(QuestionPaper)
         .options(
-            selectinload(QuestionPaper.branch),
-            selectinload(QuestionPaper.semester),
+            joinedload(QuestionPaper.branch),
+            joinedload(QuestionPaper.semester),
         )
         .where(QuestionPaper.id == paper_id)
     )
     if not paper or (not paper.is_published and not current_admin):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Paper not found.")
     if not current_admin:
-        record_analytics_event(
-            db=db,
-            request=request,
-            event_type="paper_view",
-            entity_type="question_paper",
-            entity_id=str(paper.id),
+        schedule_analytics_events(
+            background_tasks,
+            db,
+            request,
+            [("paper_view", "question_paper", str(paper.id))],
         )
     return _serialize_paper(paper)
 
@@ -341,6 +352,7 @@ def get_paper_metadata(
 def download_original_paper_pdf(
     paper_id: uuid.UUID,
     request: Request,
+    background_tasks: BackgroundTasks,
     download: bool = Query(default=False),
     db: Session = Depends(get_db),
     storage: StorageBackend = Depends(get_storage),
@@ -380,12 +392,11 @@ def download_original_paper_pdf(
 
         if signed_url:
             if not current_admin and download:
-                record_analytics_event(
-                    db=db,
-                    request=request,
-                    event_type="paper_download",
-                    entity_type="question_paper",
-                    entity_id=str(paper.id),
+                schedule_analytics_events(
+                    background_tasks,
+                    db,
+                    request,
+                    [("paper_download", "question_paper", str(paper.id))],
                 )
             return RedirectResponse(
                 url=signed_url,
@@ -406,12 +417,11 @@ def download_original_paper_pdf(
 
     if file_path is not None:
         if not current_admin and download:
-            record_analytics_event(
-                db=db,
-                request=request,
-                event_type="paper_download",
-                entity_type="question_paper",
-                entity_id=str(paper.id),
+            schedule_analytics_events(
+                background_tasks,
+                db,
+                request,
+                [("paper_download", "question_paper", str(paper.id))],
             )
         return FileResponse(
             path=file_path,
@@ -428,12 +438,11 @@ def download_original_paper_pdf(
         ) from exc
 
     if not current_admin and download:
-        record_analytics_event(
-            db=db,
-            request=request,
-            event_type="paper_download",
-            entity_type="question_paper",
-            entity_id=str(paper.id),
+        schedule_analytics_events(
+            background_tasks,
+            db,
+            request,
+            [("paper_download", "question_paper", str(paper.id))],
         )
     return Response(
         content=pdf_bytes,
